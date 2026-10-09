@@ -211,7 +211,7 @@ end
         rtol = T == Float32 ? 1e-5 : 1e-12
         dense = missing_as_zero(s, codes, T, ADDITIVE_MODEL, true, true)
         A = CuSnpArray{T}(s; center=true, scale=true, impute=false)
-        for k in (1, 2, 8, 9, 40)
+        for k in (1, 2, 8, 9, 40, 64, 65)
             X = randn(rng, T, n, k)
             out = CuMatrix{T}(undef, m, k)
             @test relerr(Array(mul!(out, A, CuArray(X))), dense * X) < rtol
@@ -219,6 +219,17 @@ end
             @test relerr(Array(out), dense * X) < rtol
             Y = randn(rng, T, m, k)
             outt = CuMatrix{T}(undef, n, k)
+            if T == Float64
+                @test ext._uses_dmma(A, k) == (k >= ext.DMMA_MIN_RHS)
+                if k >= ext.DMMA_MIN_RHS
+                    fill!(out, NaN)
+                    ext._dmma_mul!(out, A, CuArray(X))
+                    @test relerr(Array(out), dense * X) < 1e-12
+                    fill!(outt, NaN)
+                    ext._dmma_t_mul!(outt, A, CuArray(Y))
+                    @test relerr(Array(outt), transpose(dense) * Y) < 1e-12
+                end
+            end
             @test relerr(Array(mul!(outt, transpose(A), CuArray(Y))),
                 transpose(dense) * Y) < rtol
             # The tiled transpose has no entry point of its own, so switch

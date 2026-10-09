@@ -17,6 +17,7 @@ import SnpArrays: streamed_grm_mul!, streamed_mul!
 
 include("kernels.jl")
 include("wmma.jl")
+include("dmma.jl")
 include("linalg.jl")
 include("stream.jl")
 

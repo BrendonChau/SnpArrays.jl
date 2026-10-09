@@ -10,8 +10,9 @@ Genotypes are stored as packed `UInt32` words, 16 samples per word, and
 decoded through a per-column lookup table `values` (4 x n) that holds the
 transformed value of each 2-bit PLINK code.
 
-`Float32` matrix products can run on tensor cores; this is experimental and
-off unless enabled with `SnpArrays.cuda_tensor_cores!(true)`.
+`Float32` and `Float64` matrix products can run on tensor cores (exact
+FP64 for `Float64`); this is experimental and off unless enabled with
+`SnpArrays.cuda_tensor_cores!(true)`.
 
 # Arguments
 - s: a `SnpArray`.
@@ -49,18 +50,19 @@ size(s::CuSnpArray) = s.m, size(s.data, 2)
 eltype(::CuSnpArray{T}) where {T} = T
 
 """
-Whether `Float32` matrix products on a `CuSnpArray` may use the experimental
-tensor-core kernels; set with `cuda_tensor_cores!`.
+Whether `Float32` and `Float64` matrix products on a `CuSnpArray` may use the
+experimental tensor-core kernels; set with `cuda_tensor_cores!`.
 """
 const CUDA_TENSOR_CORES = Ref(false)
 
 """
     cuda_tensor_cores!(enable::Bool) -> Bool
 
-Enable or disable the experimental tensor-core kernels for `Float32` matrix
-products on a `CuSnpArray`, and return `enable`. They are disabled by
-default and take effect only on a GPU of compute capability 8.0 or newer;
-otherwise the tiled kernels run.
+Enable or disable the experimental tensor-core kernels for matrix products
+on a `CuSnpArray`, and return `enable`: split Float16 kernels for `Float32`
+and exact FP64 kernels for `Float64`. They are disabled by default and take
+effect only on a GPU of compute capability 8.0 or newer; otherwise the
+tiled kernels run.
 """
 cuda_tensor_cores!(enable::Bool) = CUDA_TENSOR_CORES[] = enable
 

@@ -315,6 +315,7 @@ function mul!(
         return out
     end
     _uses_wmma(s, k) && return _wmma_mul!(out, s, X)
+    _uses_dmma(s, k) && return _dmma_mul!(out, s, X)
     return _tiled_mul!(out, s, X)
 end
 
@@ -369,6 +370,7 @@ function mul!(
     end
     k == 1 && return (mul!(vec(out), st, vec(X)); out)
     _uses_wmma_t(s, k) && return _wmma_t_mul!(out, s, X)
+    _uses_dmma_t(s, k) && return _dmma_t_mul!(out, s, X)
     (BM, BN, BK, TN, TK) = ATX_TILES[_tile_band(k)]
     # Halve the sample step until the tiles fit in 48 KiB of static
     # shared memory (needed for Float64).

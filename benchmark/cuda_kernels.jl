@@ -1,5 +1,7 @@
 # Benchmark the CuSnpArray mul! kernels on simulated genotypes against the
-# tiled kernels and CuBLAS on the materialized dense matrix.
+# tiled kernels and CuBLAS on the materialized dense matrix. Where `mul!`
+# takes a Float32 (WMMA) or Float64 (DMMA) tensor-core kernel, the tiled
+# kernel is timed as an extra row for `A*X` and `Aᵀ*X`.
 #
 #     julia -t N --project=<env with CUDA and SnpArrays> \
 #       benchmark/cuda_kernels.jl [m] [n] [prefix] [results_dir]
@@ -195,6 +197,20 @@ function tiled_mul!(out::CuMatrix{T}, A::CuSnpArray{T},
 end
 
 """
+    tiled_t_mul!(out, A, Y) -> out
+
+Set `out = Aᵀ * Y` with the tiled kernel, by switching the tensor-core
+kernels off for the call.
+"""
+function tiled_t_mul!(out::CuMatrix{T}, A::CuSnpArray{T},
+                      Y::CuMatrix{T}) where T <: AbstractFloat
+    SnpArrays.cuda_tensor_cores!(false)
+    mul!(out, transpose(A), Y)
+    SnpArrays.cuda_tensor_cores!(true)
+    return out
+end
+
+"""
     tf32_mul!(out, A, X) -> out
 
 Set `out = A * X` with CuBLAS in its TF32 tensor-core math mode.
@@ -241,7 +257,7 @@ function run_type(io::IO, ::Type{T}, G::SnpArray) where T <: AbstractFloat
         Y = CuArray(randn(Xoshiro(4), T, m, k))
         AX = CuMatrix{T}(undef, m, k)
         AtX = CuMatrix{T}(undef, n, k)
-        tensor = EXT._uses_wmma(A, k)
+        tensor = EXT._uses_wmma(A, k) || EXT._uses_dmma(A, k)
         expected = bench_row!(
             io, T, "A*X", k, tensor ? "mul! (tensor-core)" : "mul! (tiled)",
             mul!, AX, A, X, nothing,
@@ -252,11 +268,13 @@ function run_type(io::IO, ::Type{T}, G::SnpArray) where T <: AbstractFloat
                    expected)
         T <: Float32 && bench_row!(io, T, "A*X", k, "CuBLAS dense TF32",
                                    tf32_mul!, AX, dense, X, expected)
-        tensor = EXT._uses_wmma_t(A, k)
+        tensor = EXT._uses_wmma_t(A, k) || EXT._uses_dmma_t(A, k)
         expected = bench_row!(
             io, T, "Aᵀ*X", k, tensor ? "mul! (tensor-core)" : "mul! (tiled)",
             mul!, AtX, transpose(A), Y, nothing,
         )
+        tensor && bench_row!(io, T, "Aᵀ*X", k, "tiled", tiled_t_mul!, AtX,
+                             A, Y, expected)
         bench_row!(io, T, "Aᵀ*X", k, "CuBLAS dense", mul!, AtX,
                    transpose(dense), Y, expected)
         T <: Float32 && bench_row!(io, T, "Aᵀ*X", k, "CuBLAS dense TF32",
