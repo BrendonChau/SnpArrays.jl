@@ -315,24 +315,139 @@ entries past `rows x k`.
 end
 
 """
+    _load_word_stage(words, thread, column_first, column_stop,
+                     word_row_first, word_row_stop, Val(BW), Val(UNITS),
+                     Val(NT)) -> NTuple
+
+Load thread `thread`'s packed words of a `UNITS`-word stage, `BW` SNP
+columns wide; words past the stops load as 0.
+"""
+@inline function _load_word_stage(
+    words::AbstractMatrix{UInt32}, thread::Int32, column_first::Int32,
+    column_stop::Int32, word_row_first::Int32, word_row_stop::Int32,
+    ::Val{BW}, ::Val{UNITS}, ::Val{NT},
+) where {BW, UNITS, NT}
+    return ntuple(Val(cld(UNITS, NT))) do r
+        u = thread - Int32(1) + Int32(NT * (r - 1))
+        column = column_first + u % Int32(BW)
+        word_row = word_row_first + u ÷ Int32(BW) + Int32(1)
+        live = (u < Int32(UNITS)) & (column <= column_stop) &
+            (word_row <= word_row_stop)
+        live ? (@inbounds words[word_row, column]) : UInt32(0)
+    end
+end
+
+"""
+    _store_word_stage!(genotype_tile, loaded, values, thread, column_first,
+                       column_stop, word_row_first, word_row_stop, Val(BW),
+                       Val(UNITS), Val(NT), Val(TRANSPOSED))
+
+Decode the words from `_load_word_stage` into `genotype_tile`, indexed
+`[sample, column]`, or `[column, sample]` when `TRANSPOSED`; words past the
+stops decode to 0.
+"""
+@generated function _store_word_stage!(
+    genotype_tile, loaded::NTuple{R, UInt32}, values::AbstractMatrix{T},
+    thread::Int32, column_first::Int32, column_stop::Int32,
+    word_row_first::Int32, word_row_stop::Int32, ::Val{BW}, ::Val{UNITS},
+    ::Val{NT}, ::Val{TRANSPOSED},
+) where {R, T, BW, UNITS, NT, TRANSPOSED}
+    stores = map(1:R) do r
+        index = TRANSPOSED ? :(genotype_tile[col_offset, base + Int32(s)]) :
+            :(genotype_tile[base + Int32(s), col_offset])
+        store = quote
+            u = thread - Int32(1) + Int32($(NT * (r - 1)))
+            col_offset = u % Int32($BW) + Int32(1)
+            base = Int32(16) * (u ÷ Int32($BW))
+            column = column_first + col_offset - Int32(1)
+            live = (column <= column_stop) &
+                (word_row_first + u ÷ Int32($BW) + Int32(1) <= word_row_stop)
+            lookup = live ? _genotype_lookup(values, column) :
+                (zero($T), zero($T), zero($T), zero($T))
+            genotypes = _decode_word(lookup, loaded[$r])
+            Base.Cartesian.@nexprs 16 s -> begin
+                @inbounds $index = genotypes[s]
+            end
+        end
+        NT * r <= UNITS ? store :
+            :(if thread - Int32(1) + Int32($(NT * (r - 1))) < Int32($UNITS)
+                $store
+            end)
+    end
+    return quote
+        Base.@_inline_meta
+        $(stores...)
+        return nothing
+    end
+end
+
+"""
+    _load_rhs_stage(rhs, thread, row_first, row_stop, rhs_column_first, k,
+                    Val(BR), Val(UNITS), Val(NT)) -> NTuple
+
+Load thread `thread`'s entries of a `BR`-row, `UNITS`-entry stage of `rhs`;
+entries past `row_stop` or `k` load as 0.
+"""
+@inline function _load_rhs_stage(
+    rhs::AbstractMatrix{T}, thread::Int32, row_first::Int32, row_stop::Int32,
+    rhs_column_first::Int32, k::Int32, ::Val{BR}, ::Val{UNITS}, ::Val{NT},
+) where {T, BR, UNITS, NT}
+    return ntuple(Val(cld(UNITS, NT))) do r
+        u = thread - Int32(1) + Int32(NT * (r - 1))
+        row = row_first + u % Int32(BR)
+        rhs_column = rhs_column_first + u ÷ Int32(BR)
+        live = (u < Int32(UNITS)) & (row <= row_stop) & (rhs_column <= k)
+        live ? (@inbounds rhs[row, rhs_column]) : zero(T)
+    end
+end
+
+"""
+    _store_rhs_stage!(x_tile, loaded, thread, Val(BR), Val(UNITS), Val(NT))
+
+Store the entries from `_load_rhs_stage` into `x_tile`.
+"""
+@generated function _store_rhs_stage!(
+    x_tile, loaded::NTuple{R}, thread::Int32, ::Val{BR}, ::Val{UNITS},
+    ::Val{NT},
+) where {R, BR, UNITS, NT}
+    stores = map(1:R) do r
+        store = quote
+            u = thread - Int32(1) + Int32($(NT * (r - 1)))
+            @inbounds x_tile[u % Int32($BR) + Int32(1),
+                u ÷ Int32($BR) + Int32(1)] = loaded[$r]
+        end
+        NT * r <= UNITS ? store :
+            :(if thread - Int32(1) + Int32($(NT * (r - 1))) < Int32($UNITS)
+                $store
+            end)
+    end
+    return quote
+        Base.@_inline_meta
+        $(stores...)
+        return nothing
+    end
+end
+
+"""
     _aX_tiled_kernel!(out, words, rhs, values, m, n, k, split_columns,
-                      Val(BM), Val(BN), Val(BK), Val(TM), Val(TK))
+                      Val(BM), Val(BN), Val(BK), Val(TM), Val(TK),
+                      Val(PREFETCH))
 
 Register-blocked `A*X` kernel. A block covers `BM` samples x `BK`
 right-hand-side columns over the SNP columns of split `blockIdx().z`, in
 steps of `BN`; each thread owns a `TM x TK` block of
-`out[:, :, blockIdx().z]`.
+`out[:, :, blockIdx().z]`. `PREFETCH` overlaps a step's global loads with
+the previous step's reduction.
 """
 function _aX_tiled_kernel!(
     out::AbstractArray{T, 3}, words::AbstractMatrix{UInt32},
     rhs::AbstractMatrix{T}, values::AbstractMatrix{T}, m::Int32, n::Int32,
     k::Int32, split_columns::Int32,
-    ::Val{BM}, ::Val{BN}, ::Val{BK}, ::Val{TM}, ::Val{TK},
-) where {T, BM, BN, BK, TM, TK}
+    ::Val{BM}, ::Val{BN}, ::Val{BK}, ::Val{TM}, ::Val{TK}, ::Val{PREFETCH},
+) where {T, BM, BN, BK, TM, TK, PREFETCH}
     bm = Int32(BM)
     bn = Int32(BN)
     bk = Int32(BK)
-    threads = Int32(blockDim().x)
     rows_lanes = bm ÷ Int32(TM)
     thread = Int32(threadIdx().x)
     row_lane = mod(thread - Int32(1), rows_lanes) + Int32(1)
@@ -353,46 +468,42 @@ function _aX_tiled_kernel!(
 
     acc = ntuple(_ -> zero(T), Val(TM * TK))
 
+    # With PREFETCH, a stage's global loads are issued during the previous
+    # stage's reduction, into registers.
+    word_units = Val((BM ÷ 16) * BN)
+    rhs_units = Val(BN * BK)
+    nt = Val((BM ÷ TM) * (BK ÷ TK))
     column_first = (split - Int32(1)) * split_columns + Int32(1)
+    loaded_words = _load_word_stage(words, thread, column_first, column_stop,
+        group_word_row_first, total_word_rows, Val(BN), word_units, nt)
+    loaded_rhs = _load_rhs_stage(rhs, thread, column_first, column_stop,
+        rhs_column_first, k, Val(BN), rhs_units, nt)
     while column_first <= column_stop
-        wi = thread
-        while wi <= word_rows_per_tile * bn
-            col_offset = mod(wi - Int32(1), bn) + Int32(1)
-            word_row = div(wi - Int32(1), bn) + Int32(1)
-            column = column_first + col_offset - Int32(1)
-            global_word_row = group_word_row_first + word_row
-            genotypes = ntuple(_ -> zero(T), Val(16))
-            if column <= column_stop && global_word_row <= total_word_rows
-                word = @inbounds words[global_word_row, column]
-                genotypes = _decode_word(_genotype_lookup(values, column), word)
-            end
-            base = Int32(16) * (word_row - Int32(1))
-            Base.Cartesian.@nexprs 16 s -> begin
-                @inbounds genotype_tile[base + Int32(s), col_offset] =
-                    genotypes[s]
-            end
-            wi += threads
+        if !PREFETCH
+            loaded_words = _load_word_stage(words, thread, column_first,
+                column_stop, group_word_row_first, total_word_rows, Val(BN),
+                word_units, nt)
+            loaded_rhs = _load_rhs_stage(rhs, thread, column_first,
+                column_stop, rhs_column_first, k, Val(BN), rhs_units, nt)
         end
-
-        xi = thread
-        while xi <= bn * bk
-            col_offset = mod(xi - Int32(1), bn) + Int32(1)
-            rhs_offset = div(xi - Int32(1), bn) + Int32(1)
-            column = column_first + col_offset - Int32(1)
-            rhs_column = rhs_column_first + rhs_offset - Int32(1)
-            value = (column <= column_stop && rhs_column <= k) ?
-                (@inbounds rhs[column, rhs_column]) : zero(T)
-            @inbounds x_tile[col_offset, rhs_offset] = value
-            xi += threads
-        end
-
+        _store_word_stage!(genotype_tile, loaded_words, values, thread,
+            column_first, column_stop, group_word_row_first, total_word_rows,
+            Val(BN), word_units, nt, Val(false))
+        _store_rhs_stage!(x_tile, loaded_rhs, thread, Val(BN), rhs_units, nt)
         sync_threads()
+        column_first += bn
+        if PREFETCH
+            loaded_words = _load_word_stage(words, thread, column_first,
+                column_stop, group_word_row_first, total_word_rows, Val(BN),
+                word_units, nt)
+            loaded_rhs = _load_rhs_stage(rhs, thread, column_first,
+                column_stop, rhs_column_first, k, Val(BN), rhs_units, nt)
+        end
         acc = _accumulate_steps(
             genotype_tile, x_tile, row_lane, rows_lanes, rhs_lane,
             bk ÷ Int32(TK), acc, Val(BN), Val(TM), Val(TK),
         )
         sync_threads()
-        column_first += bn
     end
 
     _store_tile!(
@@ -404,23 +515,23 @@ end
 
 """
     _atX_tiled_kernel!(out, words, rhs, values, m, n, k, split_word_rows,
-                       Val(BM), Val(BN), Val(BK), Val(TN), Val(TK))
+                       Val(BM), Val(BN), Val(BK), Val(TN), Val(TK),
+                       Val(PREFETCH))
 
 Register-blocked `transpose(A)*X` kernel. A block covers `BN` SNP columns x
 `BK` right-hand-side columns over the word rows of split `blockIdx().z`, in
 steps of `BM` samples; each thread owns a `TN x TK` block of
-`out[:, :, blockIdx().z]`.
+`out[:, :, blockIdx().z]`. `PREFETCH` is as in `_aX_tiled_kernel!`.
 """
 function _atX_tiled_kernel!(
     out::AbstractArray{T, 3}, words::AbstractMatrix{UInt32},
     rhs::AbstractMatrix{T}, values::AbstractMatrix{T}, m::Int32, n::Int32,
     k::Int32, split_word_rows::Int32,
-    ::Val{BM}, ::Val{BN}, ::Val{BK}, ::Val{TN}, ::Val{TK},
-) where {T, BM, BN, BK, TN, TK}
+    ::Val{BM}, ::Val{BN}, ::Val{BK}, ::Val{TN}, ::Val{TK}, ::Val{PREFETCH},
+) where {T, BM, BN, BK, TN, TK, PREFETCH}
     bm = Int32(BM)
     bn = Int32(BN)
     bk = Int32(BK)
-    threads = Int32(blockDim().x)
     col_lanes = bn ÷ Int32(TN)
     thread = Int32(threadIdx().x)
     col_lane = mod(thread - Int32(1), col_lanes) + Int32(1)
@@ -430,7 +541,6 @@ function _atX_tiled_kernel!(
     rhs_column_first = (Int32(blockIdx().y) - Int32(1)) * bk + Int32(1)
     split = Int32(blockIdx().z)
 
-    word_rows_per_tile = bm ÷ Int32(16)
     total_word_rows = cld(m, Int32(16))
     word_row_stop = min(split * split_word_rows, total_word_rows)
     sample_stop = min(Int32(16) * word_row_stop, m)
@@ -442,46 +552,42 @@ function _atX_tiled_kernel!(
 
     sample_first = Int32(16) * (split - Int32(1)) * split_word_rows +
         Int32(1)
+    # With PREFETCH, a stage's global loads are issued during the previous
+    # stage's reduction, into registers.
+    word_units = Val((BM ÷ 16) * BN)
+    rhs_units = Val(BM * BK)
+    nt = Val((BN ÷ TN) * (BK ÷ TK))
+    loaded_words = _load_word_stage(words, thread, column_first, n,
+        (sample_first - Int32(1)) ÷ Int32(16), word_row_stop, Val(BN),
+        word_units, nt)
+    loaded_rhs = _load_rhs_stage(rhs, thread, sample_first, sample_stop,
+        rhs_column_first, k, Val(BM), rhs_units, nt)
     while sample_first <= sample_stop
-        group_sample_word_first = (sample_first - Int32(1)) ÷ Int32(16)
-        wi = thread
-        while wi <= word_rows_per_tile * bn
-            col_offset = mod(wi - Int32(1), bn) + Int32(1)
-            word_row = div(wi - Int32(1), bn) + Int32(1)
-            column = column_first + col_offset - Int32(1)
-            global_word_row = group_sample_word_first + word_row
-            genotypes = ntuple(_ -> zero(T), Val(16))
-            if column <= n && global_word_row <= word_row_stop
-                word = @inbounds words[global_word_row, column]
-                genotypes = _decode_word(_genotype_lookup(values, column), word)
-            end
-            base = Int32(16) * (word_row - Int32(1))
-            Base.Cartesian.@nexprs 16 s -> begin
-                @inbounds genotype_tile[col_offset, base + Int32(s)] =
-                    genotypes[s]
-            end
-            wi += threads
+        word_row_first = (sample_first - Int32(1)) ÷ Int32(16)
+        if !PREFETCH
+            loaded_words = _load_word_stage(words, thread, column_first, n,
+                word_row_first, word_row_stop, Val(BN), word_units, nt)
+            loaded_rhs = _load_rhs_stage(rhs, thread, sample_first,
+                sample_stop, rhs_column_first, k, Val(BM), rhs_units, nt)
         end
-
-        xi = thread
-        while xi <= bm * bk
-            sample_offset = mod(xi - Int32(1), bm) + Int32(1)
-            rhs_offset = div(xi - Int32(1), bm) + Int32(1)
-            sample = sample_first + sample_offset - Int32(1)
-            rhs_column = rhs_column_first + rhs_offset - Int32(1)
-            value = (sample <= sample_stop && rhs_column <= k) ?
-                (@inbounds rhs[sample, rhs_column]) : zero(T)
-            @inbounds x_tile[sample_offset, rhs_offset] = value
-            xi += threads
-        end
-
+        _store_word_stage!(genotype_tile, loaded_words, values, thread,
+            column_first, n, word_row_first, word_row_stop, Val(BN),
+            word_units, nt, Val(true))
+        _store_rhs_stage!(x_tile, loaded_rhs, thread, Val(BM), rhs_units, nt)
         sync_threads()
+        sample_first += bm
+        if PREFETCH
+            loaded_words = _load_word_stage(words, thread, column_first, n,
+                word_row_first + bm ÷ Int32(16), word_row_stop, Val(BN),
+                word_units, nt)
+            loaded_rhs = _load_rhs_stage(rhs, thread, sample_first,
+                sample_stop, rhs_column_first, k, Val(BM), rhs_units, nt)
+        end
         acc = _accumulate_steps(
             genotype_tile, x_tile, col_lane, col_lanes, rhs_lane,
             bk ÷ Int32(TK), acc, Val(BM), Val(TN), Val(TK),
         )
         sync_threads()
-        sample_first += bm
     end
 
     _store_tile!(

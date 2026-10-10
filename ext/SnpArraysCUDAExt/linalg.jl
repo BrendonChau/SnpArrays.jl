@@ -241,13 +241,19 @@ function mul!(
     return out
 end
 
-"""`A*X` tiles `(BM, BN, BK, TM, TK)` for `k <= 8`, `k <= 32`, `k > 32`."""
-const AX_TILES = ((256, 16, 8, 4, 4), (256, 16, 32, 8, 8),
-    (256, 16, 64, 8, 8))
+"""
+`A*X` tiles `(BM, BN, BK, TM, TK, PREFETCH)` for `k <= 8`, `k <= 32`,
+`k > 32`.
+"""
+const AX_TILES = ((256, 16, 8, 4, 4, false), (256, 16, 32, 8, 8, true),
+    (256, 16, 64, 8, 8, true))
 
-"""`transpose(A)*X` tiles `(BM, BN, BK, TN, TK)` by the same `k` bands."""
-const ATX_TILES = ((64, 64, 8, 2, 2), (32, 128, 32, 4, 8),
-    (32, 256, 64, 8, 8))
+"""
+`transpose(A)*X` tiles `(BM, BN, BK, TN, TK, PREFETCH)` by the same `k`
+bands.
+"""
+const ATX_TILES = ((64, 64, 8, 2, 2, false), (32, 128, 32, 4, 8, true),
+    (32, 256, 64, 8, 8, true))
 
 _tile_band(k::Integer) = k <= 8 ? 1 : k <= 32 ? 2 : 3
 
@@ -329,7 +335,7 @@ function _tiled_mul!(
     m, n = size(s)
     k = size(X, 2)
     k == 1 && return (_direct_mul!(vec(out), s, vec(X)); out)
-    (BM, BN, BK, TM, TK) = AX_TILES[_tile_band(k)]
+    (BM, BN, BK, TM, TK, PREFETCH) = AX_TILES[_tile_band(k)]
     row_blocks = cld(m, BM)
     rhs_blocks = cld(k, BK)
     splits = _splits(row_blocks * rhs_blocks, n, BN)
@@ -341,7 +347,7 @@ function _tiled_mul!(
     @cuda threads=threads blocks=(row_blocks, rhs_blocks, splits) (
         _aX_tiled_kernel!(partials, s.data, X, s.values, Int32(m), Int32(n),
             Int32(k), Int32(split_columns),
-            Val(BM), Val(BN), Val(BK), Val(TM), Val(TK))
+            Val(BM), Val(BN), Val(BK), Val(TM), Val(TK), Val(PREFETCH))
     )
     splits == 1 || _reduce_splits!(out, partials, splits)
     return out
@@ -369,7 +375,7 @@ function mul!(
     end
     k == 1 && return (mul!(vec(out), st, vec(X)); out)
     _uses_wmma_t(s, k) && return _wmma_t_mul!(out, s, X)
-    (BM, BN, BK, TN, TK) = ATX_TILES[_tile_band(k)]
+    (BM, BN, BK, TN, TK, PREFETCH) = ATX_TILES[_tile_band(k)]
     # Halve the sample step until the tiles fit in 48 KiB of static
     # shared memory (needed for Float64).
     while ((BN + 1) * BM + BM * BK) * sizeof(T) > 48 * 1024 && BM > 16
@@ -387,7 +393,7 @@ function mul!(
     @cuda threads=threads blocks=(column_blocks, rhs_blocks, splits) (
         _atX_tiled_kernel!(partials, s.data, X, s.values, Int32(m), Int32(n),
             Int32(k), Int32(split_word_rows),
-            Val(BM), Val(BN), Val(BK), Val(TN), Val(TK))
+            Val(BM), Val(BN), Val(BK), Val(TN), Val(TK), Val(PREFETCH))
     )
     splits == 1 || _reduce_splits!(out, partials, splits)
     return out
