@@ -1015,3 +1015,16 @@ end
     end
     @test abs(mean(r) - ρ) / ρ < reltol
 end
+
+@testset "SNP simulation with locus-specific LD" begin
+    rng = Xoshiro(2)
+    n, m = 40_000, 200
+    mafs = 0.05 .+ 0.45 .* rand(rng, m)
+    ρ = [j == 1 || j == 101 ? 0.0 :
+        min(0.9, 0.95 * SnpArrays.cor_bound(mafs[j-1], mafs[j])) for j in 1:m]
+    X = convert(Matrix{Float64}, SnpArrays.simulate(rng, n, m, mafs, ρ))
+    @test maximum(abs.(vec(mean(X; dims=1)) ./ 2 .- mafs)) < 0.01
+    r = [SnpArrays.Statistics.cor(X[:, j-1], X[:, j]) for j in 2:m]
+    @test maximum(abs.(r .- ρ[2:end])) < 0.025
+    @test_throws ArgumentError SnpArrays.simulate(rng, 8, 2, [0.02, 0.4], [0.0, 0.5])
+end
