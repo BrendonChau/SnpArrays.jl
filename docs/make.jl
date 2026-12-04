@@ -9,6 +9,7 @@ makedocs(
     pages = [
         "SnpArrays.jl Tutorial" => "index.md",
         "SnpLinAlg" => "snplinalg.md",
+        "SnpLinAlg design" => "snplinalg_design.md",
         "Linear Algebra Benchmarks" => "linalg.md"
     ]
 )
