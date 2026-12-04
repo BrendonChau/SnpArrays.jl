@@ -188,6 +188,10 @@ Only results recorded in `benchmark/results/` are reported here. Each file lists
 
 GENIE's `MatMult` class and `mailman.h` were linked unmodified from commit `19a97d4`. The harness is in `benchmark/genie_mailman/` and the full results are in `genie_mailman_sapphirerapids.md`. Both libraries multiplied the same simulated, fully observed, centered and scaled genotypes by the same Gaussian blocks. SnpLinAlg ran in single precision. GENIE ran with its default build: single-precision inputs and outputs, double-precision mailman workspaces, and no SSE. The host was a 4-vCPU Sapphire Rapids cloud VM, so these results say nothing about scaling beyond 4 threads.
 
+![Ratio of mailman time to SnpLinAlg time](../../benchmark/results/genie_mailman_ratio.png)
+
+![Speedup from 1 to 4 threads](../../benchmark/results/genie_mailman_scaling.png)
+
 Ratios of mailman time to SnpLinAlg time (larger favors SnpLinAlg):
 
 | $n$ | $m$ | $b$ | $\mathbf{Z}^\top\mathbf{U}$, 1 thread | $\mathbf{Z}^\top\mathbf{U}$, 4 threads | $\mathbf{Z}\mathbf{W}$, 1 thread | $\mathbf{Z}\mathbf{W}$, 4 threads |
