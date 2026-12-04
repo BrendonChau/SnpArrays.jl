@@ -173,12 +173,27 @@ function _column_sums_of_squares(sla::SnpLinAlg{T}) where T <: AbstractFloat
 end
 
 """
+    _row_sums_of_squares(sla::SnpLinAlg{T}) -> Vector{T}
+
+Return the sum of squared entries of each row of `sla`: the product with a
+vector of ones of the operator whose four values per column are those of
+`sla`, squared.
+"""
+function _row_sums_of_squares(sla::SnpLinAlg{T}) where T <: AbstractFloat
+    squared = SnpLinAlg{T}(sla.s, sla.model, sla.center, sla.scale,
+                           sla.impute, sla.μ, sla.σinv, abs2.(sla.values),
+                           T[], UInt8[], ReentrantLock())
+    return squared * ones(T, size(sla, 2))
+end
+
+"""
     sum(abs2, sla::SnpLinAlg; dims=:)
 
 Sum of the squared entries of `sla`. For `dims = 1` (a `1 x n` matrix) and
 `dims = :` the result comes from the genotype counts of each column, four
-terms per column, and reads no genotype once those counts are cached. Any
-other `dims` uses the generic reduction.
+terms per column, and reads no genotype once those counts are cached. For
+`dims = 2` (an `m x 1` matrix) it is one matrix-vector product. Any other
+`dims` uses the generic reduction.
 """
 function Base.sum(
     ::typeof(abs2),
@@ -189,6 +204,8 @@ function Base.sum(
         return sum(_column_sums_of_squares(sla))
     elseif dims == 1
         return reshape(_column_sums_of_squares(sla), 1, :)
+    elseif dims == 2
+        return reshape(_row_sums_of_squares(sla), :, 1)
     end
     return invoke(sum, Tuple{typeof(abs2), AbstractArray}, abs2, sla;
                   dims = dims)
