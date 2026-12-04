@@ -131,7 +131,9 @@ turns the block's contribution to row $i$ into the single row $\mathbf{T}_{\beta
 
 and the lookup does less arithmetic when $n > 1024/3 \approx 341$. The package switches to the lookup at $n \geq 2048$, where $\rho \leq 0.375$, because the gather pays an indexed load per addition. The switch also requires $b$ at or above a host-specific threshold: $b \geq 4$ on x86-64; on Apple M1, $b \geq 32$ in single precision and never in double precision, since the measured lookup there was never faster in double precision. Tables are built for chunks of 1024 variants and shared by all tasks. Each task gathers 512-individual tiles whose partial sums stay in L1, and the tables of a group of blocks stay in L2.
 
-**Relation to the mailman algorithm.** The construction is the four-Russians idea used by the mailman algorithm (Liberty and Zucker, 2009). Mailman applies it with segment length $\ell \approx \log_4 n$, so the table has $4^\ell \approx n$ rows. Total work then falls to $O(nmb/\log n)$, an asymptotic gain the fixed $\ell = 4$ here does not have. The price is the table size. With $\ell \approx \log_4 n$ the table has as many rows as $\mathbf{Z}$ has individuals, it cannot stay in cache, and each gather is an essentially random access to main memory. Splitting the table across threads also duplicates or contends for that memory. Fixing $\ell = 4$ keeps the constant-factor reduction $\rho \to 1/4$ while every gather hits a 256-row table in L1 or L2. This trades the logarithmic factor for cache locality, which Section 4 identifies as the binding constraint for block products.
+**Relation to the mailman algorithm.** The construction is the four-Russians idea behind the mailman algorithm (Liberty and Zucker, 2009). GENIE uses mailman for both products. It treats each genotype as a dosage in $\{0, 1, 2\}$, groups variants into segments of length $\ell = \lceil \log_3 n \rceil$, and encodes each individual's segment as a base-3 index in $\{0, \ldots, 3^\ell - 1\}$. For $\mathbf{Z}\mathbf{W}$, GENIE builds the table of all $3^\ell$ dosage combinations of the segment's rows of $\mathbf{W}$ and gathers one row per individual. This is the kernel above, with $\ell = \lceil \log_3 n \rceil$ in place of $\ell = 4$. For $\mathbf{Z}^\top\mathbf{U}$, GENIE first adds each individual's row of $\mathbf{U}$ into the bucket of its index, then reduces the $3^\ell$ buckets to the $\ell$ variant outputs. Centering and scaling are applied afterward as a rank-one correction (Section 3.2).
+
+Because $3^\ell \geq n$, the table has at least as many rows as $\mathbf{Z}$ has individuals. Building it costs $O(3^\ell b) = O(nb)$ per segment, the same order as the gather, so the total is $O(nmb/\ell) = O(nmb/\log n)$. This is an asymptotic gain the fixed $\ell = 4$ here does not have. The price is the table size: $3^\ell b$ entries in double precision, for example $3^{12} \times 100 \times 8$ bytes $\approx 425$ MB at $n = 200{,}000$ and $b = 100$. Such a table cannot stay in cache, so every gather and every bucket update is an essentially random access to main memory. Under threading, GENIE gives each thread its own table, and for $\mathbf{Z}\mathbf{W}$ its own $n \times b$ output, which are summed at the end. Fixing $\ell = 4$ keeps the constant-factor reduction $\rho \to 1/4$, while every gather hits a 256-row table in L1 or L2. This trades the logarithmic factor for cache locality, which Section 4 identifies as the binding constraint for block products. Section 8.1 measures the trade.
 
 ## 6. Numerical properties
 
@@ -180,6 +182,30 @@ Only results recorded in `benchmark/results/` are reported here. Each file lists
 | --- | --- | --- | --- |
 | Xeon 6736P, AVX-512, 12 threads | $n = 7580$, $m = 54{,}051$ | Faster than SnpArrays v0.3.23 in 16 of 16 operation, precision, and $b$ cells after tuning; results agree to $10^{-14}$ | `x86_avx512_n1183.md` |
 | EPYC 7542, AVX2, 32 threads | $n = 1{,}008{,}000$, $m = 109{,}673$, $b = 128$ | Single precision: $\mathbf{Z}\mathbf{W}$ 23.9 s (lookup), $\mathbf{Z}^\top\mathbf{U}$ 28.7 s. Double precision: 62.0 s and 56.2 s | `matmul_znver2_fork_t32_20261004-023735.md` |
+| Sapphire Rapids VM, 4 vCPUs, 1 and 4 threads | three shapes with $nm$ from $10^9$ to $2.5 \times 10^9$; $b \in \{10, 50, 100\}$ | Faster than GENIE's mailman in 36 of 36 cells, by 1.5 to 23.6 times (Section 8.1) | `genie_mailman_sapphirerapids.md` |
+
+### 8.1 Comparison with GENIE's mailman products
+
+GENIE's `MatMult` class and `mailman.h` were linked unmodified from commit `19a97d4`. The harness is in `benchmark/genie_mailman/` and the full results are in `genie_mailman_sapphirerapids.md`. Both libraries multiplied the same simulated, fully observed, centered and scaled genotypes by the same Gaussian blocks. SnpLinAlg ran in single precision. GENIE ran with its default build: single-precision inputs and outputs, double-precision mailman workspaces, and no SSE. The host was a 4-vCPU Sapphire Rapids cloud VM, so these results say nothing about scaling beyond 4 threads.
+
+Ratios of mailman time to SnpLinAlg time (larger favors SnpLinAlg):
+
+| $n$ | $m$ | $b$ | $\mathbf{Z}^\top\mathbf{U}$, 1 thread | $\mathbf{Z}^\top\mathbf{U}$, 4 threads | $\mathbf{Z}\mathbf{W}$, 1 thread | $\mathbf{Z}\mathbf{W}$, 4 threads |
+|---:|---:|---:|---:|---:|---:|---:|
+| 10,000 | 100,000 | 10 | 4.1 | 7.6 | 3.1 | 1.5 |
+| 10,000 | 100,000 | 100 | 9.6 | 9.6 | 7.4 | 5.1 |
+| 50,000 | 50,000 | 10 | 2.9 | 4.2 | 2.5 | 2.2 |
+| 50,000 | 50,000 | 100 | 6.7 | 7.7 | 6.6 | 8.3 |
+| 200,000 | 10,000 | 10 | 5.0 | 10.6 | 4.5 | 6.1 |
+| 200,000 | 10,000 | 100 | 22.6 | 23.2 | 14.5 | 19.0 |
+
+What the measurements show:
+
+1. SnpLinAlg was faster in all 36 product, shape, $b$, and thread cells. The ratios ranged from 1.5 to 23.6.
+2. The advantage grows with $n$ at fixed $nm$. Mailman's table has $3^{\lceil \log_3 n \rceil}$ rows, which grows from $3^9$ to $3^{12}$ across these shapes, and its time per entry grows with it. SnpLinAlg's time per entry stays roughly constant. This is the cache effect predicted above.
+3. At 4 threads, mailman scaled by 1.8 to 3.9 times. It scaled worst at $b = 10$ (1.8 to 3.3 times). At $b \ge 50$ its scaling was close to SnpLinAlg's. At $n = 10{,}000$, SnpLinAlg's $\mathbf{Z}\mathbf{W}$ scaled worst of all (1.4 to 2.7 times). That case uses the lookup kernel, which builds its tables before gathering, and at small $n$ the build is a larger share of the work.
+4. Mailman's $\mathbf{Z}^\top\mathbf{U}$ error relative to a double-precision reference grew with $n$, from $1.4 \times 10^{-6}$ to $8.8 \times 10^{-6}$. That is consistent with cancellation in its rank-one centering. SnpLinAlg's error stayed between $4 \times 10^{-7}$ and $9 \times 10^{-7}$. For $\mathbf{Z}\mathbf{W}$ the order reverses: mailman's error is about $5 \times 10^{-8}$, because it accumulates in double precision, while SnpLinAlg's is about $3 \times 10^{-7}$, the single-precision level. Constructing `SnpLinAlg{Float64}`, or passing Float64 blocks to a Float32 operator (Section 6.2), closes that gap.
+5. Building GENIE with `-march=native` changed its times by under 20% in either direction in the one cell tested, and every ratio stayed above 3.
 
 ## 9. Scope and limitations
 
