@@ -514,6 +514,86 @@ function simulate!(
 end
 
 """
+    simulate!([rng], X, mafs, ρ::AbstractVector)
+
+Simulate genotype data under a Markov haplotype model with locus-specific
+lag-one correlation. `ρ[j]` is the correlation between the alleles at loci
+`j - 1` and `j` on a haplotype, so `ρ[j] = 0` starts an independent LD block
+at locus `j`; `ρ[1]` is ignored. Each `ρ[j]` must satisfy the Prentice (1988)
+bound for the pair `(mafs[j-1], mafs[j])`.
+"""
+function simulate!(
+    rng::Random.AbstractRNG,
+    X::SnpArray,
+    mafs::AbstractVector{T},
+    ρ::AbstractVector{T}
+    ) where {T<:AbstractFloat}
+    m, n = size(X)
+    length(mafs) == n || throw(DimensionMismatch("Number of MAFs must equal number of columns"))
+    length(ρ) == n || throw(DimensionMismatch("Number of correlations must equal number of columns"))
+    r = cld(m, 4)
+    α = Vector{T}(undef, n)
+    β = Vector{T}(undef, n)
+    weights = compressedBinaryWeights(Vector{T}(undef, 16))
+    U = Matrix{UInt8}(undef, r, 2)
+    V = Matrix{UInt8}(undef, r, 2)
+    Xtmp = Matrix{UInt8}(undef, r, 2)
+    check_cor_bound(mafs, ρ)
+    update_αβ!(α, β, mafs, ρ)
+    _simulate!(rng, X.data, α, β, weights, U, V, Xtmp)
+    @inbounds for j in axes(X.data, 2)
+        @simd for i in axes(X.data, 1)
+            mask = find_00(X.data[i, j])
+            X.data[i, j] = (X.data[i, j] + 0x55) & mask
+        end
+    end
+    return X
+end
+
+function simulate(
+    rng::Random.AbstractRNG,
+    m::Integer,
+    n::Integer,
+    mafs::AbstractVector{T},
+    ρ::AbstractVector{T}
+    ) where {T<:AbstractFloat}
+    X = SnpArray(Matrix{UInt8}(undef, cld(m, 4), n), zeros(Int, (4, n)), zeros(Int, (4, m)), m)
+    return simulate!(rng, X, mafs, ρ)
+end
+
+"""
+    cor_bound(p_prev, p)
+
+Largest lag-one allele correlation admissible for adjacent loci with allele
+frequencies `p_prev` and `p` (Prentice 1988).
+"""
+function cor_bound(p_prev::T, p::T) where {T<:AbstractFloat}
+    lo, hi = minmax(p_prev, p)
+    return sqrt((lo / (one(T) - lo)) / (hi / (one(T) - hi)))
+end
+
+function check_cor_bound(mafs::AbstractVector{T}, ρ::AbstractVector{T}) where {T<:AbstractFloat}
+    @inbounds for i in 2:length(mafs)
+        b = cor_bound(mafs[i-1], mafs[i])
+        (zero(T) <= ρ[i] < b) || throw(ArgumentError("ρ[$i] = $(ρ[i]) outside [0, $b)"))
+    end
+end
+
+function update_αβ!(
+    α::Vector{T},
+    β::Vector{T},
+    mafs::AbstractVector{T},
+    ρ::AbstractVector{T}
+    ) where {T<:AbstractFloat}
+    α[1] = mafs[1]
+    for i in 2:length(mafs)
+        p_i, p_im1 = mafs[i], mafs[i-1]
+        α[i] = ρ[i] * sqrt((p_i - abs2(p_i)) / (p_im1 - abs2(p_im1)))
+        β[i] = (p_i - α[i] * p_im1) / (1 - α[i])
+    end
+end
+
+"""
     check_cor_bound(mafs, ρ)
 
 Given a vector of minor allele frequencies, verifies condition for a 
