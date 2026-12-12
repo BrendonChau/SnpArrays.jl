@@ -63,7 +63,7 @@ function report(
     flops::Float64,
 ) where T
     print_table_row(stdout, TIMING_TABLE, string(T), product, string(k),
-                    @sprintf("%.3f", seconds * 1000),
+                    @sprintf("%.3e", seconds * 1000),
                     @sprintf("%.2f", flops / seconds / 1e9))
     return nothing
 end

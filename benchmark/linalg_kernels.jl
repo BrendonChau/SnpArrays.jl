@@ -171,7 +171,7 @@ function print_row(
 ) where T
     print_table_row(
         io, TIMING_TABLE, string(T), product, string(k), variant,
-        @sprintf("%.3f", 1000 * times[1]), @sprintf("%.3f", 1000 * times[2]),
+        @sprintf("%.3e", 1000 * times[1]), @sprintf("%.3e", 1000 * times[2]),
         @sprintf("%.2f", fmas / times[1] / 1e9),
     )
     return nothing

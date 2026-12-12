@@ -298,7 +298,7 @@ function simulate_bed(io::IO, path::AbstractString, m::Int, n::Int)
     seconds, compile_seconds = timed_run(simulate_genotypes!, rng, G, mafs,
                                          rates)
     emit(io, @sprintf(
-        "Simulated %d x %d genotypes in %.3f s (compile %.3f s).",
+        "Simulated %d x %d genotypes in %.3e s (compile %.3e s).",
         m, n, seconds, compile_seconds,
     ))
     write_bed(path, G)

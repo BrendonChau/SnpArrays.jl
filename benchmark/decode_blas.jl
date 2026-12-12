@@ -32,7 +32,7 @@ Columns of the timing table.
 const TIMING_TABLE = Table(
     ["Type", "Product", "k", "Path", "seconds", "GFMA/s", "decode seconds",
      "gemm seconds"],
-    [7, 7, 4, 13, 8, 8, 14, 12],
+    [7, 7, 4, 13, 9, 8, 14, 12],
     [false, false, true, false, true, true, true, true],
 )
 
@@ -231,11 +231,11 @@ function print_row(
     fmas::Float64,
     phases::Union{Nothing, Tuple{Float64, Float64}},
 ) where T
-    decode = phases === nothing ? "" : @sprintf("%.4f", phases[1])
-    gemm = phases === nothing ? "" : @sprintf("%.4f", phases[2])
+    decode = phases === nothing ? "" : @sprintf("%.3e", phases[1])
+    gemm = phases === nothing ? "" : @sprintf("%.3e", phases[2])
     print_table_row(
         io, TIMING_TABLE, string(T), product, string(k), path,
-        @sprintf("%.4f", seconds), @sprintf("%.2f", fmas / seconds / 1e9),
+        @sprintf("%.3e", seconds), @sprintf("%.2f", fmas / seconds / 1e9),
         decode, gemm,
     )
     return nothing

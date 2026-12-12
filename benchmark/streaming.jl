@@ -26,7 +26,7 @@ Columns of the timing table, in seconds.
 const TIMING_TABLE = Table(
     ["T", "k", "mem AᵀQ", "mem A*U", "mem total", "stream(pf)",
      "stream(no pf)", "stream(mixed)"],
-    [7, 4, 8, 8, 9, 10, 13, 13],
+    [7, 4, 9, 9, 9, 10, 13, 13],
     [false, true, true, true, true, true, true, true],
 )
 
@@ -139,13 +139,13 @@ function run_benchmarks(G::SnpArray, path::AbstractString)
                                            "precision correctness check " *
                                            "failed: rel err $err_mixed >= " *
                                            "tol $tol32 for k=$k")
-                mixed_str = @sprintf("%.3f", t_mixed)
+                mixed_str = @sprintf("%.3e", t_mixed)
             end
             push!(rows, table_row(
-                TIMING_TABLE, string(T), string(k), @sprintf("%.3f", t_atq),
-                @sprintf("%.3f", t_au), @sprintf("%.3f", t_total),
-                @sprintf("%.3f", t_stream),
-                @sprintf("%.3f", t_stream_noprefetch), mixed_str,
+                TIMING_TABLE, string(T), string(k), @sprintf("%.3e", t_atq),
+                @sprintf("%.3e", t_au), @sprintf("%.3e", t_total),
+                @sprintf("%.3e", t_stream),
+                @sprintf("%.3e", t_stream_noprefetch), mixed_str,
             ))
         end
     end

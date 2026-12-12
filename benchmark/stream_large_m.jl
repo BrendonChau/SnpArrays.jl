@@ -51,7 +51,7 @@ const FORWARD_TABLE = Table(
 Columns of the chunk-stage table, in seconds.
 """
 const STAGE_TABLE = Table(
-    ["stage", "min s", "median s", "max s"], [21, 8, 8, 8],
+    ["stage", "min s", "median s", "max s"], [21, 9, 9, 9],
     [false, true, true, true],
 )
 
@@ -127,7 +127,7 @@ function timed(label::AbstractString, target::BenchTarget, f::F,
     seconds, compile_seconds = timed_run(f, args...)
     (cur1, peak1) = cgroup_bytes()
     fc1 = fincore_bytes(target.path)
-    @printf("%-28s %10.3f s (compile %.3f s) | ", label, seconds,
+    @printf("%-28s %10.3e s (compile %.3e s) | ", label, seconds,
             compile_seconds)
     @printf("mem.current %6s -> %6s GiB | mem.peak %6s GiB | ", gib(cur0),
             gib(cur1), gib(peak1))
@@ -303,8 +303,8 @@ function print_summary(t_map::Vector{Float64}, t_s1::Vector{Float64},
         ratios_p3[round] = t_sd[round] / t_s1[round]
         print_table_row(
             stdout, ROUND_TABLE, string(round),
-            @sprintf("%.3f", t_scan[round]), @sprintf("%.3f", t_map[round]),
-            @sprintf("%.3f", t_s1[round]), @sprintf("%.3f", t_sd[round]),
+            @sprintf("%.3e", t_scan[round]), @sprintf("%.3e", t_map[round]),
+            @sprintf("%.3e", t_s1[round]), @sprintf("%.3e", t_sd[round]),
             @sprintf("%.3f", ratios_p1[round]),
             @sprintf("%.3f", ratios_p3[round]),
         )
@@ -408,8 +408,8 @@ function run_forward_rounds(target::BenchTarget, k::Int, width::Int,
     for round in 1:passes
         print_table_row(
             stdout, FORWARD_TABLE, string(round),
-            @sprintf("%.3f", t_map[round]), @sprintf("%.3f", t_s1[round]),
-            @sprintf("%.3f", t_sd[round]),
+            @sprintf("%.3e", t_map[round]), @sprintf("%.3e", t_s1[round]),
+            @sprintf("%.3e", t_sd[round]),
             @sprintf("%.3f", t_sd[round] / t_map[round]),
             @sprintf("%.3f", t_sd[round] / t_s1[round]),
         )
@@ -441,8 +441,8 @@ seconds.
 """
 function print_stage(stage::AbstractString, low::Float64, middle::Float64,
                      high::Float64)
-    print_table_row(stdout, STAGE_TABLE, stage, @sprintf("%.4f", low),
-                    @sprintf("%.4f", middle), @sprintf("%.4f", high))
+    print_table_row(stdout, STAGE_TABLE, stage, @sprintf("%.3e", low),
+                    @sprintf("%.3e", middle), @sprintf("%.3e", high))
     return nothing
 end
 

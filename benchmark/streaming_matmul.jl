@@ -35,7 +35,7 @@ Columns of the timing table.
 """
 const TIMING_TABLE = Table(
     ["Type", "Product", "k", "seconds", "compile seconds", "GFMA/s"],
-    [25, 10, 4, 8, 15, 8],
+    [25, 10, 4, 9, 15, 8],
     [false, false, true, true, true, true],
 )
 
@@ -82,8 +82,8 @@ function print_row(
 )
     seconds, compile_seconds = timing
     print_table_row(
-        io, TIMING_TABLE, type, product, string(K), @sprintf("%.3f", seconds),
-        @sprintf("%.3f", compile_seconds),
+        io, TIMING_TABLE, type, product, string(K), @sprintf("%.3e", seconds),
+        @sprintf("%.3e", compile_seconds),
         @sprintf("%.2f", fmas / seconds / 1e9),
     )
     return nothing
