@@ -1,7 +1,7 @@
 # Time the SnpLinAlg matrix products A*X and Aᵀ*X with k right-hand sides on a
 # PLINK bed file.
 #
-#     julia -t N --project=. benchmark/matmul.jl [bed] [k] [results_dir]
+#     julia -t N --project=benchmark benchmark/matmul.jl [bed] [k] [results_dir]
 #
 # Each product runs once, with no warm-up, so its time includes compilation.
 # The report is also written to a timestamped markdown file in `results_dir`.

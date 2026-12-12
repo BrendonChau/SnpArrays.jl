@@ -1,7 +1,7 @@
 # Time the streamed SnpLinAlgStream products A*X, Aᵀ*X, and A*(Aᵀ*X)/n with
 # k right-hand sides on a PLINK bed file.
 #
-#     julia -t N --project=. benchmark/streaming_matmul.jl \
+#     julia -t N --project=benchmark benchmark/streaming_matmul.jl \
 #       [bed] [k] [width] [results_dir]
 #
 # Each product is one sweep over the file, run once with no warm-up, so its

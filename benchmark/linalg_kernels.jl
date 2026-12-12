@@ -2,7 +2,7 @@
 # lookup kernel, so AVX2 and AVX-512 nodes can be compared with each other and
 # with the registered SnpArrays (LoopVectorization kernels).
 #
-#     julia -t N --project=. benchmark/linalg_kernels.jl \
+#     julia -t N --project=benchmark benchmark/linalg_kernels.jl \
 #       [m] [n] [prefix] [results_dir]
 #
 # The report is also written to a timestamped markdown file in `results_dir`,
@@ -12,7 +12,7 @@
 # `<prefix>.bed` and `<prefix>.fam`. Then run the registered package on the
 # same files from a second process:
 #
-#     julia -t 12 --project=. benchmark/linalg_kernels.jl 8192 49152 /tmp/lk
+#     julia -t 12 --project=benchmark benchmark/linalg_kernels.jl 8192 49152 /tmp/lk
 #     julia -t 12 --project=/path/to/scratch \
 #       benchmark/linalg_kernels.jl 8192 49152 /tmp/lk
 #

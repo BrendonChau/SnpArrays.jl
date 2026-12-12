@@ -1,8 +1,8 @@
 # Compare the SnpLinAlg products A*X and Aᵀ*Y with decoding blocks of variants
 # to dense matrices and calling BLAS gemm, on a PLINK bed file.
 #
-#     julia -t N --project=. benchmark/decode_blas.jl [bed] [ks] [block]
-#         [results_dir]
+#     julia -t N --project=benchmark benchmark/decode_blas.jl \
+#       [bed] [ks] [block] [results_dir]
 #
 # Each timed product runs twice and the second, warm time is reported, so
 # compilation is excluded. The report is also written to a timestamped markdown

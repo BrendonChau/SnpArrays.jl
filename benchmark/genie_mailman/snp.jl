@@ -1,4 +1,4 @@
-# julia -t T --project=SnpArrays.jl snp.jl <prefix> <n> <m> <k> <reps>
+# julia -t T --project=.. snp.jl <prefix> <n> <m> <k> <reps>
 using SnpArrays, LinearAlgebra, Printf
 prefix, n, m, k, reps = ARGS[1], parse.(Int, ARGS[2:5])...
 tag = "$(prefix)_k$(k)"

@@ -8,7 +8,7 @@ for shape in "10000 100000" "50000 50000" "200000 10000"; do
   for k in 10 50 100; do
     for t in 1 4; do
       ./bench run $pre $n $m $k $t 3 $k >> $OUT/genie.csv
-      julia -t $t --project=../.. snp.jl $pre $n $m $k 3 >> $OUT/snp.csv
+      julia -t $t --project=.. snp.jl $pre $n $m $k 3 >> $OUT/snp.csv
     done
   done
 done
