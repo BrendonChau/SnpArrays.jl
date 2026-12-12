@@ -171,7 +171,6 @@ function print_environment(io::IO)
     print_fact(io, "Sys.CPU_NAME", Sys.CPU_NAME)
     print_fact(io, "Sys.ARCH", Sys.ARCH)
     print_fact(io, "VERSION", VERSION)
-    print_fact(io, "pkgdir", pkgdir(SnpArrays))
     isdefined(SnpArrays, :VECTOR_BYTES) &&
         print_fact(io, "VECTOR_BYTES", SnpArrays.VECTOR_BYTES[])
     isdefined(SnpArrays, :ATX_TILE_COLUMNS) &&
