@@ -4,99 +4,66 @@
 #     julia -t N --project=benchmark benchmark/decode_blas.jl \
 #       [bed] [ks] [block] [results_dir]
 #
-# Each timed product runs twice and the second, warm time is reported, so
-# compilation is excluded. The report is also written to a timestamped markdown
-# file in `results_dir`. An empty string selects the default of an argument.
-# Defaults: bed = `SnpArrays.datadir("mouse.bed")`, ks = 4,16,32,128 (comma
+# Each product is timed with BenchmarkTools (one untimed call, then 3 samples)
+# and the minimum is reported, so compilation is excluded; the decode and gemm
+# seconds come from one further call. The report is also written to a
+# timestamped markdown file in `results_dir`. An empty string selects the
+# default of an argument.
+# Defaults: bed = the 8192 x 49152 genotypes `load_genotypes` in `common.jl`
+# simulates under `tempdir()` (reused once written), ks = 4,16,32,128 (comma
 # separated right-hand-side counts), block = 64 variants per decoded block,
 # results_dir = `results/` next to this script.
-using Dates
 using LinearAlgebra
 using Printf
 using Random
 using SnpArrays
+include(joinpath(@__DIR__, "common.jl"))
 
-"""
-    argument(position, default) -> String
-
-Return command-line argument `position`, or `default` when it is absent or
-empty.
-"""
-function argument(position::Int, default::AbstractString)
-    length(ARGS) >= position || return String(default)
-    return isempty(ARGS[position]) ? String(default) : ARGS[position]
-end
-
-const BED = argument(1, SnpArrays.datadir("mouse.bed"))
+const BED = argument(1, "")
 const KS = parse.(Int, split(argument(2, "4,16,32,128"), ','))
 const BLOCK = parse(Int, argument(3, "64"))
 const RESULTS_DIR = argument(4, joinpath(@__DIR__, "results"))
 
 """
-    emit(io, line)
+    TIMING_TABLE
 
-Print `line` to `stdout` and to `io`, then flush `io`.
+Columns of the timing table.
 """
-function emit(io::IO, line::AbstractString)
-    println(line)
-    println(io, line)
-    flush(io)
-    return nothing
-end
-
-"""
-    report_path(dir) -> String
-
-Create `dir` and return the timestamped report path in it; an existing file
-at that path is an error.
-"""
-function report_path(dir::AbstractString)
-    stamp = Dates.format(now(), "yyyymmdd-HHMMSS")
-    threads = Threads.nthreads()
-    path = joinpath(
-        dir, "decode_blas_$(Sys.CPU_NAME)_t$(threads)_$(stamp).md",
-    )
-    ispath(path) && error("$(path) exists; wait a second or remove it")
-    mkpath(dir)
-    return path
-end
+const TIMING_TABLE = Table(
+    ["Type", "Product", "k", "Path", "seconds", "GFMA/s", "decode seconds",
+     "gemm seconds"],
+    [7, 7, 4, 13, 8, 8, 14, 12],
+    [false, false, true, false, true, true, true, true],
+)
 
 """
-    print_fact(io, name, value)
+    CHECKSUM_TABLE
 
-Print one row of the `| Fact | Value |` table.
+Columns of the checksum table.
 """
-function print_fact(io::IO, name::AbstractString, value)
-    emit(io, "| $(name) | `$(value)` |")
-    return nothing
-end
+const CHECKSUM_TABLE = Table(
+    ["Type", "Product", "k", "sum(abs2) SnpLinAlg", "sum(abs2) decode + gemm",
+     "max abs difference"],
+    [7, 7, 4, 24, 24, 18],
+    [false, false, true, true, true, true],
+)
 
 """
-    print_header(io, m, n)
+    print_header(io, bed, m, n)
 
 Print the environment facts as a markdown table.
 """
-function print_header(io::IO, m::Int, n::Int)
+function print_header(io::IO, bed::AbstractString, m::Int, n::Int)
     libraries = join(basename.(getfield.(BLAS.get_config().loaded_libs,
                                          :libname)), ", ")
-    emit(io, "| Fact | Value |")
-    emit(io, "| --- | --- |")
-    print_fact(io, "threads", Threads.nthreads())
+    print_environment(io)
     print_fact(io, "BLAS.vendor", BLAS.vendor())
     print_fact(io, "BLAS.get_config", libraries)
     print_fact(io, "BLAS threads", BLAS.get_num_threads())
-    print_fact(io, "Sys.CPU_NAME", Sys.CPU_NAME)
-    print_fact(io, "Sys.ARCH", Sys.ARCH)
-    print_fact(io, "VERSION", VERSION)
-    print_fact(io, "pkgdir", pkgdir(SnpArrays))
-    print_fact(io, "bed", BED)
+    print_fact(io, "bed", bed)
     print_fact(io, "m, n", "m = $(m), n = $(n)")
     print_fact(io, "ks", join(KS, ","))
     print_fact(io, "block", BLOCK)
-    isdefined(SnpArrays, :VECTOR_BYTES) &&
-        print_fact(io, "VECTOR_BYTES", SnpArrays.VECTOR_BYTES[])
-    isdefined(SnpArrays, :ATX_TILE_COLUMNS) &&
-        print_fact(io, "ATX_TILE_COLUMNS", SnpArrays.ATX_TILE_COLUMNS[])
     return nothing
 end
 
@@ -264,12 +231,13 @@ function print_row(
     fmas::Float64,
     phases::Union{Nothing, Tuple{Float64, Float64}},
 ) where T
-    tail = phases === nothing ? "| | |" :
-           @sprintf("| %.4f | %.4f |", phases[1], phases[2])
-    emit(io, @sprintf(
-        "| %s | %s | %d | %s | %.4f | %.2f %s",
-        T, product, k, path, seconds, fmas / seconds / 1e9, tail,
-    ))
+    decode = phases === nothing ? "" : @sprintf("%.4f", phases[1])
+    gemm = phases === nothing ? "" : @sprintf("%.4f", phases[2])
+    print_table_row(
+        io, TIMING_TABLE, string(T), product, string(k), path,
+        @sprintf("%.4f", seconds), @sprintf("%.2f", fmas / seconds / 1e9),
+        decode, gemm,
+    )
     return nothing
 end
 
@@ -290,9 +258,10 @@ function checksum_row(
     for index in eachindex(direct, decoded)
         difference = max(difference, abs(direct[index] - decoded[index]))
     end
-    return @sprintf(
-        "| %s | `%s` | %d | %.17g | %.17g | %.3g |",
-        T, product, k, sum(abs2, direct), sum(abs2, decoded), difference,
+    return table_row(
+        CHECKSUM_TABLE, string(T), "`$(product)`", string(k),
+        @sprintf("%.17g", sum(abs2, direct)),
+        @sprintf("%.17g", sum(abs2, decoded)), @sprintf("%.3g", difference),
     )
 end
 
@@ -317,22 +286,19 @@ function run_type(io::IO, ::Type{T}, G::SnpArray) where T <: AbstractFloat
         AtY_decoded = zeros(T, n, k)
         fmas = Float64(m) * n * k
 
-        mul!(AX, operator, X)
-        seconds = @elapsed mul!(AX, operator, X)
+        seconds = benchmark_call(mul!, AX, operator, X; samples = 3)[1]
         print_row(io, T, "A*X", k, "SnpLinAlg", seconds, fmas, nothing)
-        decode_blas_AX!(AX_decoded, D, tables, operator, X)
-        t0 = time_ns()
+        seconds = benchmark_call(decode_blas_AX!, AX_decoded, D, tables,
+                                 operator, X; samples = 3)[1]
         phases = decode_blas_AX!(AX_decoded, D, tables, operator, X)
-        seconds = (time_ns() - t0) / 1e9
         print_row(io, T, "A*X", k, "decode + gemm", seconds, fmas, phases)
 
-        mul!(AtY, transpose(operator), Y)
-        seconds = @elapsed mul!(AtY, transpose(operator), Y)
+        seconds = benchmark_call(mul!, AtY, transpose(operator), Y;
+                                 samples = 3)[1]
         print_row(io, T, "Aᵀ*Y", k, "SnpLinAlg", seconds, fmas, nothing)
-        decode_blas_AtY!(AtY_decoded, D, tables, operator, Y)
-        t0 = time_ns()
+        seconds = benchmark_call(decode_blas_AtY!, AtY_decoded, D, tables,
+                                 operator, Y; samples = 3)[1]
         phases = decode_blas_AtY!(AtY_decoded, D, tables, operator, Y)
-        seconds = (time_ns() - t0) / 1e9
         print_row(io, T, "Aᵀ*Y", k, "decode + gemm", seconds, fmas, phases)
 
         push!(checksums, checksum_row(T, "A*X", k, AX, AX_decoded))
@@ -345,22 +311,24 @@ function main()
     BLOCK > 0 || throw(ArgumentError("block must be positive"))
     all(>(0), KS) || throw(ArgumentError("every k must be positive"))
     BLAS.set_num_threads(Threads.nthreads())
-    path = report_path(RESULTS_DIR)
+    path = report_path(
+        RESULTS_DIR, "decode_blas_$(Sys.CPU_NAME)_t$(Threads.nthreads())",
+    )
     io = open(path, "w")
     emit(io, "# `decode_blas.jl` on $(Sys.CPU_NAME)")
     emit(io, "")
     emit(io, "## Environment")
     emit(io, "")
-    G = SnpArray(BED)
-    print_header(io, size(G, 1), size(G, 2))
+    bed = bed_or_default(io, BED)
+    G = SnpArray(bed)
+    print_header(io, bed, size(G, 1), size(G, 2))
     emit(io, "")
     emit(io, "## Timings")
     emit(io, "")
-    emit(io, "Second (warm) run of each product.")
+    emit(io, "Minimum of 3 samples after one untimed call; decode and gemm " *
+             "seconds from one further call.")
     emit(io, "")
-    emit(io, "| Type | Product | k | Path | seconds | GFMA/s | " *
-             "decode seconds | gemm seconds |")
-    emit(io, "|---|---|---:|---|---:|---:|---:|---:|")
+    print_table_header(io, TIMING_TABLE)
     checksums = String[]
     for T in (Float32, Float64)
         append!(checksums, run_type(io, T, G))
@@ -368,16 +336,11 @@ function main()
     emit(io, "")
     emit(io, "## Checksums")
     emit(io, "")
-    emit(io, "| Type | Product | k | sum(abs2) SnpLinAlg | " *
-             "sum(abs2) decode + gemm | max abs difference |")
-    emit(io, "| --- | --- | ---: | ---: | ---: | ---: |")
+    print_table_header(io, CHECKSUM_TABLE)
     for row in checksums
         emit(io, row)
     end
-    emit(io, "")
-    emit(io, "## Peak RSS")
-    emit(io, "")
-    emit(io, @sprintf("%.0f MiB", Sys.maxrss() / 2^20))
+    print_peak_rss(io)
     close(io)
     println(path)
     return nothing

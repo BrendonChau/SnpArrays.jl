@@ -1,11 +1,59 @@
-# Benchmark the streaming AᵀY product against the mapped SnpLinAlg on a
-# large-m .bed file, with per-chunk stage timings and cgroup/page-cache
-# figures.
-using SnpArrays
+# Time the streamed AᵀY and A*U products against the mapped SnpLinAlg on a
+# large-m .bed file, with per-chunk stage timings and memory figures.
+#
+#     julia -t N --project=benchmark benchmark/stream_large_m.jl \
+#       bed_path [k] [width] [passes] [T]
+#
+# Each round runs each product once on the file, after one untimed run of
+# the same calls on simulated genotypes with the same m and at least 64
+# SNPs (`warmup_genotypes` in `common.jl`); the compile seconds that
+# `@timed` measures are printed as a check and should read about 0. The
+# chunk stages are
+# timed with BenchmarkTools (one untimed call, then 5 samples). Memory figures
+# come from the Slurm job's cgroup and from `fincore`, and print as `n/a`
+# outside a Slurm job or without `fincore`. An empty string selects the
+# default of an argument.
+# Defaults: k = 8, width = 4096 SNPs per chunk, passes = 2, T = Float32.
 using LinearAlgebra
-using Random
 using Printf
+using Random
+using SnpArrays
 using Statistics: median
+include(joinpath(@__DIR__, "common.jl"))
+
+"""
+    ROUND_TABLE
+
+Columns of the per-round AᵀY table, in seconds and ratios.
+"""
+const ROUND_TABLE = Table(
+    ["round", "mapped scan", "mapped mul!", "streamed r1", "streamed rd",
+     "ratio P1", "ratio P3"],
+    [5, 11, 11, 11, 11, 8, 8],
+    [true, true, true, true, true, true, true],
+)
+
+"""
+    FORWARD_TABLE
+
+Columns of the per-round A*U table, in seconds and ratios.
+"""
+const FORWARD_TABLE = Table(
+    ["round", "mapped A*U", "streamed r1", "streamed rd", "rd/mapped",
+     "rd/r1"],
+    [5, 11, 11, 11, 9, 8],
+    [true, true, true, true, true, true],
+)
+
+"""
+    STAGE_TABLE
+
+Columns of the chunk-stage table, in seconds.
+"""
+const STAGE_TABLE = Table(
+    ["stage", "min s", "median s", "max s"], [21, 8, 8, 8],
+    [false, true, true, true],
+)
 
 # Path, sample count, and SNP count of the benchmarked `.bed` file, passed
 # through the timing helpers instead of closing over globals.
@@ -18,10 +66,14 @@ end
 """
     cgroup_dir() -> String
 
-Return this job's cgroup v2 directory under the Slurm step's scope.
+Return this job's cgroup v2 directory under the Slurm step's scope, or `""`
+outside a Slurm job.
 """
-cgroup_dir() = "/sys/fs/cgroup/system.slice/slurmstepd.scope/job_" *
-               ENV["SLURM_JOB_ID"]
+function cgroup_dir()
+    job = get(ENV, "SLURM_JOB_ID", "")
+    isempty(job) && return ""
+    return "/sys/fs/cgroup/system.slice/slurmstepd.scope/job_" * job
+end
 
 """
     cgroup_bytes() -> (current, peak)
@@ -31,6 +83,7 @@ returning `(-1, -1)` when the cgroup files are not present.
 """
 function cgroup_bytes()
     dir = cgroup_dir()
+    isempty(dir) && return (-1, -1)
     current_path = joinpath(dir, "memory.current")
     peak_path = joinpath(dir, "memory.peak")
     (isfile(current_path) && isfile(peak_path)) || return (-1, -1)
@@ -52,24 +105,34 @@ function fincore_bytes(path::AbstractString)
 end
 
 """
+    gib(bytes) -> String
+
+Format `bytes` in GiB, or `n/a` for the `-1` of an unavailable figure.
+"""
+function gib(bytes::Integer)
+    bytes < 0 && return "n/a"
+    return @sprintf("%.2f", bytes / 1024.0^3)
+end
+
+"""
     timed(label, target, f, args...) -> Float64
 
-Run `f(args...)`, print one line with the elapsed time and the cgroup and
-page-cache figures before and after, and return the elapsed time.
+Run `f(args...)` once, print one line with its time less compile time, the
+compile time, and the memory figures before and after, and return the time.
 """
 function timed(label::AbstractString, target::BenchTarget, f::F,
-              args...) where F
+               args...) where F
     (cur0, peak0) = cgroup_bytes()
     fc0 = fincore_bytes(target.path)
-    t = @elapsed f(args...)
+    seconds, compile_seconds = timed_run(f, args...)
     (cur1, peak1) = cgroup_bytes()
     fc1 = fincore_bytes(target.path)
-    gib = 1024.0^3
-    @printf(
-        "%-28s %10.3f s | mem.current %6.2f -> %6.2f GiB | mem.peak %6.2f GiB | fincore %6.2f -> %6.2f GiB\n",
-        label, t, cur0 / gib, cur1 / gib, peak1 / gib, fc0 / gib, fc1 / gib,
-    )
-    return t
+    @printf("%-28s %10.3f s (compile %.3f s) | ", label, seconds,
+            compile_seconds)
+    @printf("mem.current %6s -> %6s GiB | mem.peak %6s GiB | ", gib(cur0),
+            gib(cur1), gib(peak1))
+    @printf("fincore %6s -> %6s GiB\n", gib(fc0), gib(fc1))
+    return seconds
 end
 
 """
@@ -80,10 +143,8 @@ target file size, the Slurm job id, and the initial cgroup/fincore figures.
 """
 function print_header(target::BenchTarget, k::Int, width::Int, passes::Int,
                       ::Type{T}) where T
-    println("Threads.nthreads() = ", Threads.nthreads())
-    println("Sys.CPU_NAME = ", Sys.CPU_NAME)
-    println("VERSION = ", VERSION)
-    println("VECTOR_BYTES = ", SnpArrays.VECTOR_BYTES[])
+    print_environment(stdout)
+    println()
     println("default readers = ", SnpArrays._default_reader_count())
     println("m = ", target.m)
     println("n = ", target.n)
@@ -96,13 +157,13 @@ function print_header(target::BenchTarget, k::Int, width::Int, passes::Int,
     println("SLURM_JOB_ID = ", slurm_job_id)
     dir = cgroup_dir()
     memory_max_path = joinpath(dir, "memory.max")
-    memory_max = isfile(memory_max_path) ?
+    memory_max = !isempty(dir) && isfile(memory_max_path) ?
                  strip(read(memory_max_path, String)) : "n/a"
     println("cgroup memory.max = ", memory_max)
     (cur0, peak0) = cgroup_bytes()
     fc0 = fincore_bytes(target.path)
-    gib = 1024.0^3
-    @printf("initial mem.current %.2f GiB, mem.peak %.2f GiB, fincore %.2f GiB\n", cur0 / gib, peak0 / gib, fc0 / gib)
+    println("initial mem.current ", gib(cur0), " GiB, mem.peak ", gib(peak0),
+            " GiB, fincore ", gib(fc0), " GiB")
     return nothing
 end
 
@@ -118,9 +179,8 @@ function sweep!(U::Matrix{T}, stream::SnpLinAlgStream{T},
     buffers = Dict{Int, Matrix{T}}()
     for (cols, chunk) in stream
         width = length(cols)
-        piece = get!(buffers, width) do
-            Matrix{T}(undef, width, k)
-        end
+        haskey(buffers, width) || (buffers[width] = Matrix{T}(undef, width, k))
+        piece = buffers[width]
         mul!(piece, transpose(chunk), Y)
         copyto!(view(U, cols, :), piece)
     end
@@ -138,6 +198,28 @@ function scan!(sla_ref::Ref{Any}, target::BenchTarget, ::Type{T}) where T
     s = SnpArray(target.path)
     sla_ref[] = SnpLinAlg{T}(s; center=true, scale=true, impute=true)
     return sla_ref
+end
+
+"""
+    warm_up_rounds(target, k, width, ::Type{T})
+
+Run the calls of one round of `run_rounds` once on `target`, through
+`timed_run` as `timed` calls them, and print nothing.
+"""
+function warm_up_rounds(target::BenchTarget, k::Int, width::Int,
+                        ::Type{T}) where T
+    Y = randn(Xoshiro(0), T, target.m, k)
+    U = Matrix{T}(undef, target.n, k)
+    sla_ref = Ref{Any}()
+    timed_run(scan!, sla_ref, target, T)
+    timed_run(mul!, U, transpose(sla_ref[]::SnpLinAlg{T}), Y)
+    for readers in (1, SnpArrays._default_reader_count())
+        stream = SnpLinAlgStream{T}(target.path; m=target.m, width=width,
+                                    readers=readers, center=true, scale=true,
+                                    impute=true)
+        timed_run(sweep!, U, stream, Y)
+    end
+    return nothing
 end
 
 """
@@ -167,7 +249,7 @@ function run_rounds(target::BenchTarget, k::Int, width::Int, passes::Int,
     t_s1 = Vector{Float64}(undef, passes)
     t_sd = Vector{Float64}(undef, passes)
     sla_ref = Ref{Any}()
-    tol = 32 * sqrt(T(max(m, n))) * eps(T)
+    tol = relative_tolerance(T, m, n)
     for round in 1:passes
         t_scan[round] = timed("mapped scan (round $round)", target, scan!,
                               sla_ref, target, T)
@@ -213,18 +295,21 @@ function print_summary(t_map::Vector{Float64}, t_s1::Vector{Float64},
                        t_sd::Vector{Float64}, t_scan::Vector{Float64},
                        passes::Int)
     println()
-    @printf("%-6s %12s %12s %12s %12s %10s %10s\n", "round", "mapped scan",
-            "mapped mul!", "streamed r1", "streamed rd", "ratio P1",
-            "ratio P3")
+    print_table_header(stdout, ROUND_TABLE)
     ratios_p1 = Vector{Float64}(undef, passes)
     ratios_p3 = Vector{Float64}(undef, passes)
     for round in 1:passes
         ratios_p1[round] = t_sd[round] / t_map[round]
         ratios_p3[round] = t_sd[round] / t_s1[round]
-        @printf("%-6d %12.3f %12.3f %12.3f %12.3f %10.3f %10.3f\n", round,
-                t_scan[round], t_map[round], t_s1[round], t_sd[round],
-                ratios_p1[round], ratios_p3[round])
+        print_table_row(
+            stdout, ROUND_TABLE, string(round),
+            @sprintf("%.3f", t_scan[round]), @sprintf("%.3f", t_map[round]),
+            @sprintf("%.3f", t_s1[round]), @sprintf("%.3f", t_sd[round]),
+            @sprintf("%.3f", ratios_p1[round]),
+            @sprintf("%.3f", ratios_p3[round]),
+        )
     end
+    println()
     @printf("P1 median ratio streamed(default)/mapped = %.3f\n",
             median(ratios_p1))
     @printf("P3 median ratio default/readers=1 = %.3f\n", median(ratios_p3))
@@ -244,13 +329,35 @@ function forward_sweep!(V::Matrix{T}, stream::SnpLinAlgStream{T},
     buffers = Dict{Int, Matrix{T}}()
     fill!(V, zero(T))
     for (cols, chunk) in stream
-        piece = get!(buffers, length(cols)) do
-            Matrix{T}(undef, length(cols), k)
-        end
+        width = length(cols)
+        haskey(buffers, width) || (buffers[width] = Matrix{T}(undef, width, k))
+        piece = buffers[width]
         copyto!(piece, view(U, cols, :))
         mul!(V, chunk, piece, one(T), one(T))
     end
     return V
+end
+
+"""
+    warm_up_forward(target, k, width, ::Type{T})
+
+Run the calls of one round of `run_forward_rounds` once on `target`,
+through `timed_run` as `timed` calls them, and print nothing.
+"""
+function warm_up_forward(target::BenchTarget, k::Int, width::Int,
+                         ::Type{T}) where T
+    U = randn(Xoshiro(0), T, target.n, k)
+    V = Matrix{T}(undef, target.m, k)
+    sla = SnpLinAlg{T}(SnpArray(target.path); center=true, scale=true,
+                       impute=true)
+    timed_run(mul!, V, sla, U)
+    for readers in (1, SnpArrays._default_reader_count())
+        stream = SnpLinAlgStream{T}(target.path; m=target.m, width=width,
+                                    readers=readers, center=true, scale=true,
+                                    impute=true)
+        timed_run(forward_sweep!, V, stream, U)
+    end
+    return nothing
 end
 
 """
@@ -277,7 +384,7 @@ function run_forward_rounds(target::BenchTarget, k::Int, width::Int,
                                         scale=true, impute=true)
     sla = SnpLinAlg{T}(SnpArray(target.path); center=true, scale=true,
                        impute=true)
-    tol = 32 * sqrt(T(max(m, n))) * eps(T)
+    tol = relative_tolerance(T, m, n)
     t_map = Vector{Float64}(undef, passes)
     t_s1 = Vector{Float64}(undef, passes)
     t_sd = Vector{Float64}(undef, passes)
@@ -296,13 +403,18 @@ function run_forward_rounds(target::BenchTarget, k::Int, width::Int,
                                "failed: rel err $err >= tol $tol")
         end
     end
-    @printf("%-6s %12s %12s %12s %10s %10s\n", "round", "mapped A*U",
-            "streamed r1", "streamed rd", "rd/mapped", "rd/r1")
+    println()
+    print_table_header(stdout, FORWARD_TABLE)
     for round in 1:passes
-        @printf("%-6d %12.3f %12.3f %12.3f %10.3f %10.3f\n", round,
-                t_map[round], t_s1[round], t_sd[round],
-                t_sd[round] / t_map[round], t_sd[round] / t_s1[round])
+        print_table_row(
+            stdout, FORWARD_TABLE, string(round),
+            @sprintf("%.3f", t_map[round]), @sprintf("%.3f", t_s1[round]),
+            @sprintf("%.3f", t_sd[round]),
+            @sprintf("%.3f", t_sd[round] / t_map[round]),
+            @sprintf("%.3f", t_sd[round] / t_s1[round]),
+        )
     end
+    println()
     @printf("A*U median ratio streamed(default)/mapped = %.3f\n",
             median(t_sd ./ t_map))
     return nothing
@@ -322,14 +434,16 @@ function refill_once!(buffer::SnpLinAlg)
 end
 
 """
-    min5(f, args...) -> (min, median, max)
+    print_stage(stage, low, middle, high)
 
-Run `f(args...)` 5 times, timing each call with `@elapsed`, and return the
-minimum, median, and maximum elapsed time.
+Print one row of the chunk-stage table from the minimum, median, and maximum
+seconds.
 """
-function min5(f::F, args...) where F
-    times = [@elapsed(f(args...)) for _ in 1:5]
-    return (minimum(times), median(times), maximum(times))
+function print_stage(stage::AbstractString, low::Float64, middle::Float64,
+                     high::Float64)
+    print_table_row(stdout, STAGE_TABLE, stage, @sprintf("%.4f", low),
+                    @sprintf("%.4f", middle), @sprintf("%.4f", high))
+    return nothing
 end
 
 """
@@ -363,33 +477,30 @@ function run_chunk_stages(target::BenchTarget, k::Int, width::Int,
     piece = Matrix{T}(undef, width, k)
     V = Matrix{T}(undef, m, k)
 
+    print_table_header(stdout, STAGE_TABLE)
     io = open(target.path, "r")
-    (min1, med1, max1) = min5(read_chunk_seek!, io, buffer)
-    @printf("%-24s min %8.4f  median %8.4f  max %8.4f s\n",
-            "read+refill readers=1", min1, med1, max1)
+    (min1, med1, max1) = benchmark_call(read_chunk_seek!, io, buffer)
+    print_stage("read+refill readers=1", min1, med1, max1)
 
     handles = [open(target.path, "r") for _ in 1:readers]
-    (minD, medD, maxD) = min5(SnpArrays._read_chunk_parallel!, handles,
-                              buffer, 3, drows)
-    @printf("%-24s min %8.4f  median %8.4f  max %8.4f s\n",
-            "read+refill readers=D", minD, medD, maxD)
+    (minD, medD, maxD) = benchmark_call(SnpArrays._read_chunk_parallel!,
+                                        handles, buffer, 3, drows)
+    print_stage("read+refill readers=D", minD, medD, maxD)
 
-    (minc, medc, maxc) = min5(SnpArrays._column_counts!, counts, buffer.s)
-    @printf("%-24s min %8.4f  median %8.4f  max %8.4f s\n", "count", minc,
-            medc, maxc)
+    (minc, medc, maxc) = benchmark_call(SnpArrays._column_counts!, counts,
+                                        buffer.s)
+    print_stage("count", minc, medc, maxc)
+
+    (minr, medr, maxr) = benchmark_call(refill_once!, buffer)
+    print_stage("refill", minr, medr, maxr)
+
+    (mina, meda, maxa) = benchmark_call(mul!, piece, transpose(buffer), Y)
+    print_stage("AtY", mina, meda, maxa)
+
+    (minu, medu, maxu) = benchmark_call(mul!, V, buffer, piece)
+    print_stage("AU", minu, medu, maxu)
+    println()
     println("P2 chunk count stage median = ", medc, " s")
-
-    (minr, medr, maxr) = min5(refill_once!, buffer)
-    @printf("%-24s min %8.4f  median %8.4f  max %8.4f s\n", "refill", minr,
-            medr, maxr)
-
-    (mina, meda, maxa) = min5(mul!, piece, transpose(buffer), Y)
-    @printf("%-24s min %8.4f  median %8.4f  max %8.4f s\n", "AtY", mina,
-            meda, maxa)
-
-    (minu, medu, maxu) = min5(mul!, V, buffer, piece)
-    @printf("%-24s min %8.4f  median %8.4f  max %8.4f s\n", "AU", minu,
-            medu, maxu)
 
     for handle in handles
         close(handle)
@@ -399,15 +510,14 @@ function run_chunk_stages(target::BenchTarget, k::Int, width::Int,
 end
 
 function main()
-    length(ARGS) >= 1 ||
+    path = argument(1, "")
+    isempty(path) &&
         throw(ArgumentError("usage: stream_large_m.jl bed_path [k] " *
                             "[width] [passes] [T]"))
-    path = ARGS[1]
-    k = length(ARGS) >= 2 ? parse(Int, ARGS[2]) : 8
-    width = length(ARGS) >= 3 ? parse(Int, ARGS[3]) : 4096
-    passes = length(ARGS) >= 4 ? parse(Int, ARGS[4]) : 2
-    T = length(ARGS) >= 5 ?
-        (ARGS[5] == "Float64" ? Float64 : Float32) : Float32
+    k = parse(Int, argument(2, "8"))
+    width = parse(Int, argument(3, "4096"))
+    passes = parse(Int, argument(4, "2"))
+    T = argument(5, "Float32") == "Float64" ? Float64 : Float32
 
     fam_path = replace(path, ".bed" => ".fam")
     bim_path = replace(path, ".bed" => ".bim")
@@ -417,11 +527,18 @@ function main()
 
     print_header(target, k, width, passes, T)
 
+    warmup_path = joinpath(mktempdir(), "warmup.bed")
+    W = warmup_genotypes(m)
+    write_bed(warmup_path, W)
+    warmup = BenchTarget(warmup_path, m, size(W, 2))
+    warm_up_rounds(warmup, k, width, T)
+
     (t_scan, t_map, t_s1, t_sd) = run_rounds(target, k, width, passes, T)
     print_summary(t_map, t_s1, t_sd, t_scan, passes)
 
     GC.gc()
 
+    warm_up_forward(warmup, k, width, T)
     run_forward_rounds(target, k, width, passes, T)
 
     GC.gc()

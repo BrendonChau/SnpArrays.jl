@@ -1,126 +1,148 @@
-# Benchmark SnpLinAlg mul! against whichever SnpArrays the active project
-# provides, so this fork and the registered package can be compared.
+# Time SnpLinAlg mul! with whichever SnpArrays the active project provides.
 #
-# Set up the comparison environment once:
+#     julia -t N --project=benchmark benchmark/compare_upstream.jl \
+#       [m] [n] [genotype_prefix] [output_prefix]
 #
-#     julia --project=/path/to/scratch -e 'using Pkg; Pkg.add("SnpArrays")'
+# Each product is timed with BenchmarkTools (one untimed call, then 5 samples)
+# and the minimum is reported. The four Float64 products at k = 8 are written
+# to `<output_prefix>_verify.bin`. An empty string selects the default of an
+# argument.
+# Defaults: m = 8192, n = 49152, genotype_prefix = `default_prefix(m, n)` in
+# `common.jl` (under `tempdir()`), output_prefix = "compare".
 #
-# then run the same script against each, writing results to distinct
-# prefixes:
+# To compare this fork with the registered package, set up a scratch
+# environment once:
 #
-#     JULIA_NUM_THREADS=12 julia --project=lib/SnpArrays \
-#       lib/SnpArrays/benchmark/compare_upstream.jl 20 /tmp/fork
-#     JULIA_NUM_THREADS=12 julia --project=/path/to/scratch \
-#       lib/SnpArrays/benchmark/compare_upstream.jl 20 /tmp/upstream
+#     julia --project=/path/to/scratch \
+#       -e 'using Pkg; Pkg.add(["SnpArrays", "BenchmarkTools"])'
 #
-# Both runs read the genotypes from this repository regardless of which
-# SnpArrays is loaded, and each writes `<prefix>_verify.bin`. Compare those
-# files before comparing timings: a speed difference is only meaningful if
-# the two packages agree.
+# Run the fork first; it simulates `<genotype_prefix>.bed` if absent. Then run
+# the registered package on the same genotype prefix with a different output
+# prefix, so both read the same genotypes:
+#
+#     julia -t 12 --project=benchmark benchmark/compare_upstream.jl \
+#       8192 49152 /tmp/genotypes /tmp/fork
+#     julia -t 12 --project=/path/to/scratch benchmark/compare_upstream.jl \
+#       8192 49152 /tmp/genotypes /tmp/upstream
+#
+# Check that the two packages agree before comparing timings:
+#
+#     julia --project=benchmark benchmark/compare_verify.jl \
+#       /tmp/fork_verify.bin /tmp/upstream_verify.bin 8192 49152
 using LinearAlgebra
 using Printf
 using Random
 using SnpArrays
+include(joinpath(@__DIR__, "common.jl"))
 
-const R = length(ARGS) >= 1 ? parse(Int, ARGS[1]) : 20
-const PREFIX = length(ARGS) >= 2 ? ARGS[2] : "compare"
-const BED = joinpath(@__DIR__, "..", "data", "EUR_subset.bed")
+const M = parse(Int, argument(1, string(DEFAULT_M)))
+const N = parse(Int, argument(2, string(DEFAULT_N)))
+const GENOTYPE_PREFIX = argument(3, default_prefix(M, N))
+const OUTPUT_PREFIX = argument(4, "compare")
 
-function stack_snparray(eur::SnpArray, R::Int)
-    m, n = size(eur)
-    stacked = SnpArray(undef, R * m, n)
-    for r in 1:R
-        stacked[(r - 1) * m + 1:r * m, :] .= view(eur, :, :)
-    end
-    return stacked
-end
+"""
+    TIMING_TABLE
 
-# One timed call: minimum of `repeats` elapsed times, after one warm-up call.
-function min_elapsed(f!::F, args...; repeats::Int = 5) where F
-    f!(args...)
-    best = Inf
-    for _ in 1:repeats
-        best = min(best, @elapsed f!(args...))
-    end
-    return best
-end
+Columns of the timing table.
+"""
+const TIMING_TABLE = Table(
+    ["Type", "Product", "k", "min ms", "GFMA/s"], [7, 7, 4, 10, 8],
+    [false, false, true, true, true],
+)
 
-function report(name::AbstractString, seconds::Float64, flops::Float64)
-    @printf("%s   %10.3f ms   %8.2f GFMA/s\n", name, seconds * 1000,
-            flops / seconds / 1e9)
+"""
+    report(::Type{T}, product, k, seconds, flops)
+
+Print one row of the timing table in milliseconds and GFMA/s.
+"""
+function report(
+    ::Type{T},
+    product::AbstractString,
+    k::Int,
+    seconds::Float64,
+    flops::Float64,
+) where T
+    print_table_row(stdout, TIMING_TABLE, string(T), product, string(k),
+                    @sprintf("%.3f", seconds * 1000),
+                    @sprintf("%.2f", flops / seconds / 1e9))
     return nothing
 end
 
 """
-    write_verification(path, eur)
+    write_verification(path, G)
 
-Write the four products on the unstacked fixture as `Float64`, so two
-packages can be checked for agreement across processes.
+Write the four `Float64` products at `k = 8` on `G`, so two packages can be
+checked for agreement across processes.
 """
-function write_verification(path::AbstractString, eur::SnpArray)
-    m, n = size(eur)
+function write_verification(path::AbstractString, G::SnpArray)
+    m, n = size(G)
     k = 8
-    operator = SnpLinAlg{Float64}(eur; center = true, scale = true,
+    operator = SnpLinAlg{Float64}(G; center = true, scale = true,
                                   impute = true)
     x = randn(Xoshiro(11), Float64, n)
     y = randn(Xoshiro(12), Float64, m)
     X = randn(Xoshiro(13), Float64, n, k)
     Y = randn(Xoshiro(14), Float64, m, k)
-    open(path, "w") do io
-        write(io, mul!(Vector{Float64}(undef, m), operator, x))
-        write(io, mul!(Vector{Float64}(undef, n), transpose(operator), y))
-        write(io, mul!(Matrix{Float64}(undef, m, k), operator, X))
-        write(io, mul!(Matrix{Float64}(undef, n, k), transpose(operator), Y))
-    end
+    io = open(path, "w")
+    write(io, mul!(Vector{Float64}(undef, m), operator, x))
+    write(io, mul!(Vector{Float64}(undef, n), transpose(operator), y))
+    write(io, mul!(Matrix{Float64}(undef, m, k), operator, X))
+    write(io, mul!(Matrix{Float64}(undef, n, k), transpose(operator), Y))
+    close(io)
     return nothing
 end
 
-function run_benchmarks(stacked::SnpArray, rows::Int, n::Int)
+"""
+    run_benchmarks(G)
+
+Print the timing line of every product for both element types.
+"""
+function run_benchmarks(G::SnpArray)
+    rows, n = size(G)
+    print_table_header(stdout, TIMING_TABLE)
     for T in (Float32, Float64)
-        operator = SnpLinAlg{T}(stacked; center = true, scale = true,
+        operator = SnpLinAlg{T}(G; center = true, scale = true,
                                 impute = true)
 
         x = randn(Xoshiro(1), T, n)
         out = Vector{T}(undef, rows)
-        seconds = min_elapsed(mul!, out, operator, x)
-        report(@sprintf("%-8s A*x    k=1  ", T), seconds, Float64(rows) * n)
+        seconds = benchmark_call(mul!, out, operator, x)[1]
+        report(T, "A*x", 1, seconds, Float64(rows) * n)
 
         y = randn(Xoshiro(2), T, rows)
         out_t = Vector{T}(undef, n)
-        seconds = min_elapsed(mul!, out_t, transpose(operator), y)
-        report(@sprintf("%-8s Aᵀ*y   k=1  ", T), seconds, Float64(rows) * n)
+        seconds = benchmark_call(mul!, out_t, transpose(operator), y)[1]
+        report(T, "Aᵀ*y", 1, seconds, Float64(rows) * n)
 
         for k in (8, 32, 128)
             X = randn(Xoshiro(3), T, n, k)
             out_matrix = Matrix{T}(undef, rows, k)
-            seconds = min_elapsed(mul!, out_matrix, operator, X)
-            report(@sprintf("%-8s A*X    k=%-4d", T, k), seconds,
-                   Float64(rows) * n * k)
+            seconds = benchmark_call(mul!, out_matrix, operator, X)[1]
+            report(T, "A*X", k, seconds, Float64(rows) * n * k)
         end
 
         for k in (8, 32, 128)
             Y = randn(Xoshiro(4), T, rows, k)
             out_tmatrix = Matrix{T}(undef, n, k)
-            seconds = min_elapsed(mul!, out_tmatrix, transpose(operator), Y)
-            report(@sprintf("%-8s Aᵀ*Y   k=%-4d", T, k), seconds,
-                   Float64(rows) * n * k)
+            seconds = benchmark_call(mul!, out_tmatrix, transpose(operator),
+                                     Y)[1]
+            report(T, "Aᵀ*Y", k, seconds, Float64(rows) * n * k)
         end
     end
     return nothing
 end
 
 function main()
-    eur = SnpArray(BED)
-    m, n = size(eur)
-    println("pkgdir = ", pkgdir(SnpArrays))
-    println("nthreads = ", Threads.nthreads())
-    println("CPU_NAME = ", Sys.CPU_NAME)
-    println("R = ", R, "   m = ", R * m, "   n = ", n)
+    G = load_genotypes(stdout, M, N, GENOTYPE_PREFIX)
+    print_environment(stdout)
+    print_fact(stdout, "bed", GENOTYPE_PREFIX * ".bed")
+    print_fact(stdout, "m, n", "m = $(M), n = $(N)")
 
-    write_verification(PREFIX * "_verify.bin", eur)
+    write_verification(OUTPUT_PREFIX * "_verify.bin", G)
 
-    stacked = stack_snparray(eur, R)
-    run_benchmarks(stacked, R * m, n)
+    println()
+    run_benchmarks(G)
+    return nothing
 end
 
 main()
