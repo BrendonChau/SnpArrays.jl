@@ -399,8 +399,7 @@ function mul!(
     ))
     fill!(out, zero(T))
     # The dense genotype arrays with `cols` as an index offset, never a
-    # view: indexing a `SubArray` per element costs about 2x in the
-    # register-tiled kernel.
+    # view, so the register-tiled kernel indexes a dense `Matrix`.
     _snparray_atx_schedule!(out, sla.s.data, rhs, sla.values, sla.s.m, cols)
     return out
 end
@@ -474,8 +473,7 @@ function mul!(
     end
     fill!(out, zero(TO))
     # The dense genotype arrays with `cols` as an index offset, never a
-    # view: indexing a `SubArray` per element costs about 2x in the
-    # register-tiled kernel.
+    # view, so the register-tiled kernel indexes a dense `Matrix`.
     @lock sla.lock _snparray_AtX_schedule!(out, sla.s.data, rhs, sla.values,
                                            sla.s.m, cols, sla.panel)
     return out

@@ -8,14 +8,8 @@ const SIMD_FLOAT = Union{Float32, Float64}
 """
     VECTOR_BYTES
 
-SIMD register width in bytes used by the register-tiled kernels: 64 on
-x86_64 hosts that report the AVX-512 features, 32 otherwise (AVX2, or
-NEON packed as two 128-bit registers). Set in `__init__` from
-`_detect_vector_bytes()`; the first use of each `(T, W)` pair compiles
-in-process (no precompile workload). On a Xeon 6736P, 64 measured 1.27x to
-1.92x faster than 32 for every `k` at or above 8, and LLVM emitted zmm
-registers rather than splitting the 512-bit vectors; see
-`benchmark/results/x86_avx512_n1183.md`.
+SIMD register width in bytes of the register-tiled kernels, set in
+`__init__` from `_detect_vector_bytes()`.
 """
 const VECTOR_BYTES = Ref{Int}(32)
 
@@ -23,17 +17,15 @@ const VECTOR_BYTES = Ref{Int}(32)
     _detect_vector_bytes() -> Int
 
 Return 64 on x86_64 hosts whose CPU reports the AVX-512 F, VL, BW, DQ and
-CD features, else 32. Julia's `avx512` ISA tier also requires `pku`, which
-a virtual machine can hide: a `znver4` cloud host has all five and fails
-the tier. Relies on `Base.BinaryPlatforms.CPUID` internals
-(`test_cpu_feature`, the `JL_X86_*` constants) that exist in Julia 1.12 but
-are not part of the public API, so the fallback to 32 is mandatory if they
-are unavailable or raise an error.
+CD features, else 32, including when the feature query fails.
 """
 function _detect_vector_bytes()
     Sys.ARCH === :x86_64 || return 32
     try
+        # `Base.BinaryPlatforms.CPUID` is non-public; checked on Julia 1.12.
         cpuid = Base.BinaryPlatforms.CPUID
+        # The test must not require `pku`, which a virtual machine can hide
+        # and Julia's `avx512` ISA tier requires.
         features = (
             cpuid.JL_X86_avx512f,
             cpuid.JL_X86_avx512vl,
@@ -47,34 +39,30 @@ function _detect_vector_bytes()
     end
 end
 
+# The block, re-read once per SNP column, must stay in L1 beside the packed
+# genotype bytes.
 """
     L1_OUT_BUDGET
 
-Byte budget, per task, for the `A*x` output block (read-modified-written
-once per SNP column) and the `transpose(A)*x` rhs block (re-read once per
-column), so it stays resident in a 32-48 KB-class L1 data cache with room
-left for the packed genotype bytes. The best swept alternative on a Xeon
-6736P was 1.13x faster in one of four cells and no better in the rest.
+Bytes per task of the `A*x` output block and of the `Aᵀ*x` rhs block.
 """
 const L1_OUT_BUDGET = 16_384
 
+# One inner block's transposed rhs slab must fit in a private L2 slice.
 """
     L2_PANEL_BUDGET
 
-Byte budget, per task, for the transposed rhs slab (`k_padded x
-column_step * sizeof(T)`) of one inner block, so it fits a 256 KB-class
-private L2 slice. Enlarging it to match the 2 MB private L2 of a Xeon
-6736P measured neutral for `A*X` and worse for `transpose(A)*X`.
+Bytes per task of the transposed rhs slab (`k_padded x column_step *
+sizeof(T)`) of one inner block.
 """
 const L2_PANEL_BUDGET = 262_144
 
+# The lines, re-touched by every following row tile, must stay in L1.
 """
     PACKED_LINES_BUDGET
 
-Byte budget for the packed cache lines touched by one `A*X` row tile, one
-64-byte line per SNP column of the block, re-touched by every following
-row tile, so they stay L1-resident. The `column_step` it caps sits on a
-flat part of the measured response curve on a Xeon 6736P.
+Bytes of packed cache lines, one 64-byte line per SNP column, touched by
+one `A*X` row tile.
 """
 const PACKED_LINES_BUDGET = 32_768
 
@@ -125,14 +113,13 @@ const LOOKUP_MIN_RHS = Ref{NTuple{2, Int}}((4, 4))
 """
     _detect_lookup_min_rhs() -> NTuple{2, Int}
 
-Return the `(Float32, Float64)` rhs thresholds for the lookup-table `A*X`
-kernel: `(32, typemax(Int))` on aarch64, else `(4, 4)`. On an Apple M1 at 4
-threads (m = 8192, n = 49152) the lookup kernel was 1.5x (Float32) and 1.3x
-(Float64) slower than the register-tiled kernel at k = 8, about 1.1x faster
-for Float32 at k = 32 and 128, and never faster for Float64; `typemax(Int)`
-turns the lookup kernel off.
+Return the `(Float32, Float64)` rhs thresholds of the lookup-table `A*X`
+kernel, `(32, typemax(Int))` on aarch64 and `(4, 4)` elsewhere, where
+`typemax(Int)` turns the kernel off.
 """
 function _detect_lookup_min_rhs()
+    # Each threshold is the fewest rhs columns at which the lookup kernel
+    # must beat the register-tiled kernel.
     return Sys.ARCH === :aarch64 ? (32, typemax(Int)) : (4, 4)
 end
 
@@ -207,15 +194,13 @@ end
 """
     _register_tile_shape(::Type{T}) -> (MR, NR)
 
-Return the register-tile shape `(MR, NR)` for element type `T`: `NR =
-2 * _vector_width(T)` rhs lanes and `MR` accumulator rows. Register
-budget: AVX2 Float32 gives `MR=6, NR=16` (12 accumulators + 2 rhs + 1
-broadcast = 15 ymm registers); AVX2 Float64 gives `MR=6, NR=8` (15 ymm);
-AVX-512 gives `MR=8` (19 zmm); NEON packs `W=8` Float32 lanes as two q
-registers, using 30 of 32 registers. `transpose(A)*X` takes its tile height
-from `ATX_TILE_COLUMNS[]` instead of `MR`.
+Return the register-tile shape for element type `T`: `NR = 2 *
+_vector_width(T)` rhs lanes and `MR` accumulator rows, 8 for 64-byte
+vectors and 6 otherwise.
 """
 function _register_tile_shape(::Type{T}) where T
+    # The `2 * MR` accumulators, 2 rhs vectors and 1 broadcast must fit the
+    # vector register file without spills.
     mr = VECTOR_BYTES[] == 64 ? 8 : 6
     return mr, 2 * _vector_width(T)
 end
@@ -231,16 +216,12 @@ const ATX_TILE_COLUMNS = Ref{Int}(6)
 """
     _detect_atx_tile_columns(vector_bytes::Int) -> Int
 
-Return the `transpose(A)*X` tile height: 4 for 64-byte vectors, 2 on x86_64
-with 32-byte vectors, else 6. With 64-byte vectors on a `znver4` host at 8
-threads (m = 50000, n = 667095, k = 128), 4 and 6 columns measured within 3%
-of each other, 1.7x faster than 8 and 2.0x faster than 2. With 32-byte
-vectors, the 16 ymm registers of AVX2 cannot hold the
-6-column tile, which also keeps one broadcast per column live: on a Haswell
-Xeon at 8 threads (m = 50000, n = 660966, k = 128) 6 columns spilled 10
-vectors per sample, 2 spilled none and measured 1.33x faster.
+Return the `Aᵀ*X` tile height for `vector_bytes`-wide vectors: 4 for 64, 2
+on x86_64 for 32, else 6.
 """
 function _detect_atx_tile_columns(vector_bytes::Int)
+    # The tile's accumulators and one live broadcast per column must fit the
+    # vector register file without spills.
     vector_bytes == 64 && return 4
     return Sys.ARCH === :x86_64 ? 2 : 6
 end
@@ -334,16 +315,9 @@ end
     _snparray_AtX_steps(::Type{T}, n::Int, k::Int)
         -> (row_step, column_step, rhs_step)
 
-Return the task tile sizes of `transpose(A)*X` for `n` SNPs and `k` rhs
-columns. `rhs_step` is `k` capped at 256; `row_step` sizes the transposed rhs
-slab over samples to `L2_PANEL_BUDGET`; `column_step` is task-partitioned
-over SNPs. `row_step` is a multiple of `DECODE_WIDTH` and at least
-`DECODE_WIDTH`; `column_step` and `rhs_step` are at least 1. `n == 0` does
-not error.
-
-Across 106 swept configurations on a Xeon 6736P the step functions of the
-four products were within 1.15x of the best in every operation and element
-type; see `benchmark/results/x86_avx512_n1183.md`.
+Return the `Aᵀ*X` task tile sizes for `n >= 0` SNPs and `k` rhs columns:
+`row_step` a multiple of `DECODE_WIDTH` in `64:4096`, `column_step >= 1`,
+and `rhs_step` in `1:256`.
 """
 function _snparray_AtX_steps(
     ::Type{T},

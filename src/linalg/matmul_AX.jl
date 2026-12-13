@@ -114,8 +114,7 @@ end
 
 Run one `A*X` task over samples `rows` and rhs columns `rhs_columns`,
 blocking the SNP columns into `column_step`-wide inner tiles and holding
-each `MR x 2W` tile in registers. On a Xeon 6736P the hot loop compiles to
-16 FMAs on zmm accumulators with no spills, 19 of 32 registers live.
+each `MR x 2W` tile in registers.
 """
 function _snparray_AX_task!(
     task::RegisterTileTask{
