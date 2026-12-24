@@ -1,7 +1,7 @@
 using Documenter, SnpArrays
 
 makedocs(
-    format = Documenter.HTML(canonical = "https://OpenMendel.github.io/SnpArrays.jl/stable"),
+    format = Documenter.HTML(canonical = "https://brendonchau.github.io/SnpArrays.jl/dev"),
     sitename = "SnpArrays.jl",
     authors = "Hua Zhou",
     checkdocs = :exports,
