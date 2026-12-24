@@ -1,22 +1,40 @@
 """
-    _multiply_add_rows(accumulators, packed, values, rhs_vectors, row,
-        column)
+    _load_row_codes(packed, row, column, ::Val{MR}) -> UInt32
 
-Fuse the genotypes of samples `row:row + MR - 1` at SNP `column` into the
-`MR` rows of `accumulators`.
+Return the 2-bit codes of samples `row:row + MR - 1` at SNP `column`, from
+the low bits up. The samples must lie in at most two bytes.
+"""
+@inline function _load_row_codes(
+    packed::Matrix{UInt8},
+    row::Int,
+    column::Int,
+    ::Val{MR},
+) where MR
+    byte_index = ((row - 1) >>> 2) + 1
+    position = (row - 1) & 3
+    codes = UInt32(@inbounds packed[byte_index, column])
+    if position + MR > 4
+        codes |= UInt32(@inbounds packed[byte_index + 1, column]) << 8
+    end
+    return codes >>> (2position)
+end
+
+"""
+    _multiply_add_rows(accumulators, codes, values, rhs_vectors, column)
+
+Fuse the genotypes at SNP `column` of the `MR` samples whose 2-bit codes
+`codes` holds into the `MR` rows of `accumulators`.
 """
 @inline function _multiply_add_rows(
     accumulators::NTuple{MR, NTuple{U, Vec{W, T}}},
-    packed::Matrix{UInt8},
+    codes::UInt32,
     values::Matrix{T},
     rhs_vectors::NTuple{U, Vec{W, T}},
-    row::Int,
     column::Int,
 ) where {T <: SIMD_FLOAT, MR, U, W}
     return ntuple(Val(MR)) do i
-        genotype = Vec{W, T}(@inbounds values[
-            _unsafe_getindex(packed, row + i - 1, column) + 1, column,
-        ])
+        code = Int((codes >>> (2(i - 1))) & 0x03) + 1
+        genotype = Vec{W, T}(@inbounds values[code, column])
         _multiply_add_blocks(accumulators[i], genotype, rhs_vectors)
     end
 end
@@ -44,8 +62,9 @@ over SNP `columns`, then add it into `task.out[:, tile_columns]`.
     offset = task.panel_offset
     for column in columns
         rhs_vectors = _load_vectors(panel, offset, unroll, width)
+        codes = _load_row_codes(packed, row, column, tile_rows)
         accumulators = _multiply_add_rows(
-            accumulators, packed, values, rhs_vectors, row, column,
+            accumulators, codes, values, rhs_vectors, column,
         )
         offset += U * W
     end
