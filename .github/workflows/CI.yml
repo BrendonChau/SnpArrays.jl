@@ -25,10 +25,13 @@ jobs:
           - "nightly"
         os:
           - ubuntu-latest
-          - macOS-latest
           # - windows-latest
         arch:
           - x64
+        include:
+          - version: "1"
+            os: macOS-latest
+            arch: aarch64
     steps:
       - uses: actions/checkout@v2
       - uses: julia-actions/setup-julia@v2
@@ -57,7 +60,7 @@ jobs:
     name: Notify Slack Failure
     needs: test
     runs-on: ubuntu-latest
-    if: always() && github.event_name == 'schedule'
+    if: always() && github.event_name == 'schedule' && github.repository == 'OpenMendel/SnpArrays.jl'
     steps:
       - uses: technote-space/workflow-conclusion-action@v2
       - uses: voxmedia/github-action-slack-notify-build@v1

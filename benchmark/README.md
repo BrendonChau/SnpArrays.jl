@@ -109,5 +109,5 @@ g++ -O3 -DNDEBUG -std=c++14 -I$GENIE/include bench.cpp \
 
 `run.sh` then simulates three matrix shapes, times GENIE and `snp.jl` on each at
 1 and 4 threads, and writes `genie.csv` and `snp.csv` to `$OUT`
-(`$TMPDIR/mmbench` by default). `plot.py` draws the two figures in `results/`
-from those files.
+(`$TMPDIR/mmbench` by default). `plot.py` draws the two figures from those
+files; the PDFs are in `results/` and the PNGs in `../docs/src/assets/`.
