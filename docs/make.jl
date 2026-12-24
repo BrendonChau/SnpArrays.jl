@@ -15,6 +15,8 @@ makedocs(
     ]
 )
 
+# On GitHub Actions, a fork publishes to its own site.
+repository = get(ENV, "GITHUB_REPOSITORY", "OpenMendel/SnpArrays.jl")
 deploydocs(
-    repo = "github.com/OpenMendel/SnpArrays.jl.git"
+    repo = "github.com/$repository.git"
 )
