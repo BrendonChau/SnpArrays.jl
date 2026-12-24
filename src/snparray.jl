@@ -27,6 +27,12 @@ struct StackedSnpArray <: AbstractMatrix{UInt8} # details in stackedsnparray.jl
     offsets::Vector{Int} # 0-based
 end
 
+"""
+    AbstractSnpArray
+
+A `SnpArray` or `StackedSnpArray`, or a one- or two-dimensional view of
+either.
+"""
 const AbstractSnpArray = Union{SnpArray, SubArray{UInt8, 1, SnpArray}, SubArray{UInt8, 2, SnpArray}, 
     StackedSnpArray, SubArray{UInt8, 1, StackedSnpArray}, SubArray{UInt8, 2, StackedSnpArray}}
 
@@ -89,6 +95,17 @@ function SnpArray(file::AbstractString, m::Integer, n::Integer)
     SnpArray(file, m, "r+")
 end
 
+"""
+    counts(s; dims = :)
+
+Count the genotype codes of `s`. Rows 1 to 4 of the result count the codes 0
+(A1A1), 1 (missing), 2 (A1A2), and 3 (A2A2); its columns are the SNPs for
+`dims = 1`, the individuals for `dims = 2`, and a single total for
+`dims = :`.
+
+# Throws
+- `ArgumentError`: `dims` is not `:`, `1`, or `2`
+"""
 StatsBase.counts(s::AbstractSnpArray; dims=:) = _counts(s, dims)
 
 @inline function _packed_counts(byte::UInt8)

@@ -18,6 +18,11 @@ struct SnpLinAlg{T} <: AbstractMatrix{T}
     lock::ReentrantLock
 end
 
+"""
+    AbstractSnpLinAlg
+
+A `SnpLinAlg` or a one- or two-dimensional view of one.
+"""
 AbstractSnpLinAlg = Union{SnpLinAlg, SubArray{T, 1, SnpLinAlg{T}},
     SubArray{T, 2, SnpLinAlg{T}}} where T
 

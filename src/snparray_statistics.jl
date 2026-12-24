@@ -1,3 +1,13 @@
+"""
+    mean(s; dims = :, model = ADDITIVE_MODEL)
+
+Return the mean genotype of `s` under `model`, ignoring missing genotypes: a
+number for `dims = :`, a `1 x n` matrix with one mean per SNP for `dims = 1`,
+or an `m x 1` matrix with one per individual for `dims = 2`.
+
+# Throws
+- `ArgumentError`: `dims` is not `:`, `1`, or `2`
+"""
 Statistics.mean(
     s::AbstractSnpArray;
     dims::Union{Colon, Integer} = :,
@@ -73,6 +83,18 @@ end
 
 # TODO: need to implement `var` for different SNP models
 
+"""
+    var(s; dims = :, corrected = true, mean = nothing)
+
+Return the variance of the genotypes of `s` under `ADDITIVE_MODEL`, ignoring
+missing genotypes, in the shape that `mean` returns for the same `dims`. The
+sum of squares is divided by the number of genotypes, less one if
+`corrected`. `mean` gives the means if they are already known.
+
+# Throws
+- `ArgumentError`: `dims` is not `:`, `1`, or `2`
+- `DimensionMismatch`: `mean` does not have one entry per entry of the result
+"""
 Statistics.var(
     s::AbstractSnpArray;
     corrected::Bool = true,
@@ -183,10 +205,16 @@ function maf!(out::AbstractVector{T}, s::AbstractSnpArray) where T <: AbstractFl
     end
     out
 end
+
+"""
+    maf(s)
+
+Return the minor allele frequency of each SNP of `s`.
+"""
 maf(s::AbstractSnpArray) = maf!(Vector{Float64}(undef, size(s, 2)), s)
 
 """
-    minorallele(out, s)
+    minorallele!(out, s)
 
 Populate `out` with minor allele indicators. `out[j] == true` means A2 is the minor
 allele of `j`th column; `out[j] == false` means A1 is the minor allele.
@@ -307,6 +335,15 @@ function missingrate!(
     return out
 end
 
+"""
+    missingrate(s, dims)
+
+Return the fraction of missing genotypes of each SNP for `dims = 1`, or of
+each individual for `dims = 2`.
+
+# Throws
+- `ArgumentError`: `dims` is not `1` or `2`
+"""
 function missingrate(s::AbstractSnpArray, dims::Integer)
     if isone(dims)
         return missingrate!(Vector{Float64}(undef, size(s, 2)), s, 1)

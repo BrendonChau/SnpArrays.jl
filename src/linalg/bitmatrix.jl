@@ -10,6 +10,11 @@ struct SnpBitMatrix{T} <: AbstractMatrix{T}
     storagev2::Vector{T}
 end
 
+"""
+    AbstractSnpBitMatrix
+
+A `SnpBitMatrix` or a one- or two-dimensional view of one.
+"""
 AbstractSnpBitMatrix = Union{SnpBitMatrix, SubArray{T, 1, SnpBitMatrix{T}},
     SubArray{T, 2, SnpBitMatrix{T}}} where T
 

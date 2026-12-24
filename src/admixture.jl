@@ -70,6 +70,21 @@ end
 Array{T,N}(s::AbstractSnpArray, P::AbstractMatrix, Q::AbstractMatrix; kwargs...) where {T,N} = 
 copyto!(Array{T,N}(undef, size(s)), s, P, Q; kwargs...)
 
+"""
+    grm_admixture(s, P, Q, ::Type{T} = Float64) -> Matrix{T}
+
+Return the `m x m` genetic relationship matrix of the `m x n` SnpArray `s`,
+with each genotype centered and scaled by the A2 allele frequency
+`Σ_k Q[k, i] * P[k, j]` that ADMIXTURE implies for individual `i` and SNP `j`.
+Missing genotypes, and those whose implied frequency is at most 0.01 or at
+least 0.99, are imputed by their mean. They are then zero, and an entry
+averages only over the SNPs where neither individual's genotype is.
+
+# Arguments
+- `P`: `K x n` A2 allele frequencies of the `K` ancestral populations
+- `Q`: `K x m` ancestry fractions of the individuals
+- `T`: element type of the result
+"""
 function grm_admixture(
     s::AbstractSnpArray,
     P::AbstractMatrix,
