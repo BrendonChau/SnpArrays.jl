@@ -67,12 +67,11 @@ entry is for `k = 32`. The AVX2 kernels were timed on a processor with AVX-512, 
 Source:
 [`linalg_kernels_before_after_20261224.md`](https://github.com/BrendonChau/SnpArrays.jl/blob/master/benchmark/results/linalg_kernels_before_after_20261224.md).
 
-## Other comparisons
+## On a GPU
 
-- GENIE's mailman algorithm: [Comparison with GENIE's mailman products](@ref genie-comparison).
-- On a GPU, `CuSnpArray` was last timed in 2021. On an Nvidia Titan V, its
-  matrix-vector products were 30 to 50 times faster than OpenBLAS with 8
-  threads on a dense matrix.
+`CuSnpArray` was last timed in 2021. On an Nvidia Titan V, its matrix-vector
+products were 30 to 50 times faster than OpenBLAS with 8 threads on a dense
+matrix.
 
 ## Running the benchmarks
 
