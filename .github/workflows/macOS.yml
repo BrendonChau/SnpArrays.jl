@@ -1,0 +1,19 @@
+# Apart from CI.yml, because a job that gets no macOS runner fails its workflow.
+name: macOS
+on:
+  workflow_dispatch:
+  push:
+    tags: ["*"]
+jobs:
+  test:
+    name: Julia 1 - macOS-latest - aarch64
+    runs-on: macOS-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: "1"
+      - uses: julia-actions/julia-buildpkg@latest
+      - uses: julia-actions/julia-runtest@latest
+        with:
+          coverage: false
