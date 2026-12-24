@@ -30,9 +30,14 @@ columns starting at `column` into the `MR` rows of `accumulators`.
     column::Int,
     rhs_vectors::NTuple{U, Vec{W, T}},
 ) where {T <: SIMD_FLOAT, MR, U, W}
+    # `values` has 4 rows, so with linear indices the SNPs share one offset.
+    # Tiles of 4 SNPs, for 64-byte vectors, are faster with one offset each.
+    offset = 4(column - 1) + 1
     return ntuple(Val(MR)) do c
-        code = Int((bytes[c] >> shift) & 0x03) + 1
-        genotype = Vec{W, T}(@inbounds values[code, column + c - 1])
+        code = Int((bytes[c] >> shift) & 0x03)
+        genotype = Vec{W, T}(@inbounds MR == 4 ?
+                             values[code + 1, column + c - 1] :
+                             values[offset + 4(c - 1) + code])
         _multiply_add_blocks(accumulators[c], genotype, rhs_vectors)
     end
 end
