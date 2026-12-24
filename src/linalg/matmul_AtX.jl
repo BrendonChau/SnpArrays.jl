@@ -16,6 +16,19 @@ holding the genotype codes of four consecutive samples.
 end
 
 """
+    _join_bytes(bytes) -> UInt64
+
+Return the at most eight `bytes` as one integer, the first in the low bits.
+"""
+@inline function _join_bytes(bytes::NTuple{MR, UInt8}) where MR
+    joined = UInt64(0)
+    for c in 1:MR
+        joined |= UInt64(bytes[c]) << (8(c - 1))
+    end
+    return joined
+end
+
+"""
     _multiply_add_columns(accumulators, bytes, shift, values, column,
         rhs_vectors)
 
@@ -32,8 +45,9 @@ columns starting at `column` into the `MR` rows of `accumulators`.
 ) where {T <: SIMD_FLOAT, MR, U, W}
     # `values` has 4 rows; linear indices let every SNP share one offset.
     offset = 4(column - 1) + 1
+    codes = _join_bytes(bytes)
     return ntuple(Val(MR)) do c
-        code = Int((bytes[c] >> shift) & 0x03)
+        code = Int((codes >>> (8(c - 1) + shift)) & 0x03)
         genotype = Vec{W, T}(@inbounds values[offset + 4(c - 1) + code])
         _multiply_add_blocks(accumulators[c], genotype, rhs_vectors)
     end
