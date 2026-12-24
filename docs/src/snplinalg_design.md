@@ -2,17 +2,17 @@
 
 ## 1. Problem
 
-Let $\mathbf{Z} \in \mathbb{R}^{n \times m}$ be the genotype matrix of $n$ individuals at $m$ variants after coding, imputation, centering, and scaling, as in Chapter 3. SpectralGMM needs block products of the form
+Let $\mathbf{Z} \in \mathbb{R}^{n \times m}$ be the genotype matrix of $n$ individuals at $m$ variants after coding, imputation, centering, and scaling. Spectral and moment methods for variance components need block products of the form
 
 ```math
 \mathbf{Z}\mathbf{W}, \qquad \mathbf{Z}^\top\mathbf{U}, \qquad \mathbf{K}\mathbf{U} = \tfrac{1}{m}\,\mathbf{Z}\left(\mathbf{Z}^\top\mathbf{U}\right),
 ```
 
-where $\mathbf{W} \in \mathbb{R}^{m \times b}$ and $\mathbf{U} \in \mathbb{R}^{n \times b}$ are dense blocks of $b$ columns and $\mathbf{K} = \mathbf{Z}\mathbf{Z}^\top/m$ is the genetic relationship matrix. In the polynomial recurrence of Section 3.5, $b$ is the trait dimension $p$ or the number of random probes, usually between 1 and a few hundred.
+where $\mathbf{W} \in \mathbb{R}^{m \times b}$ and $\mathbf{U} \in \mathbb{R}^{n \times b}$ are dense blocks of $b$ columns and $\mathbf{K} = \mathbf{Z}\mathbf{Z}^\top/m$ is the genetic relationship matrix. Here $b$ is the number of traits or of random probes, usually between 1 and a few hundred.
 
 The PLINK `.bed` format stores each genotype in 2 bits. A dense copy of $\mathbf{Z}$ takes $16$ times the storage in single precision and $32$ times in double precision. For a biobank chromosome with $n \approx 10^6$ and $m \approx 10^5$, the packed matrix takes about 28 GB and a single-precision dense copy about 440 GB. `SnpLinAlg` therefore computes every product directly from the packed codes and never forms $\mathbf{Z}$.
 
-The package code uses `m` for the number of samples and `n` for the number of SNPs. This document uses the Chapter 3 convention: $n$ individuals and $m$ variants.
+The package code and the other pages use `m` for the number of samples and `n` for the number of SNPs. This page uses the statistical convention instead: $n$ individuals and $m$ variants.
 
 ## 2. Notation
 
@@ -26,7 +26,7 @@ The package code uses `m` for the number of samples and `n` for the number of SN
 | $W_v$ | SIMD lanes per register: $16$ (Float32) or $8$ (Float64) with 64-byte registers, half that with 32-byte registers |
 | $u_{32}$, $u_{64}$ | unit roundoff, $2^{-24}$ and $2^{-53}$ |
 
-$\mathbf{Z}_{i,:}$ and $\mathbf{Z}_{:,k}$ denote row $i$ and column $k$. Three of these symbols ($\mathbf{C}$, $\mathbf{V}$, $W_v$) are new relative to Chapter 3 and could be renamed.
+$\mathbf{Z}_{i,:}$ and $\mathbf{Z}_{:,k}$ denote row $i$ and column $k$.
 
 ## 3. Standardization as a lookup
 
@@ -95,17 +95,19 @@ Applying this to a recorded run makes the point concrete. For chromosome 21 of a
 
 ## 5. Kernels
 
-All kernels decode 16 individuals at a time from four packed bytes with a byte shuffle and per-lane shifts. They then select among the four broadcast values $V_{1:4,k}$ with two masked blends. This decode needs no gather instruction and no branch.
+No kernel branches on the genotype or the model.
 
 ### 5.1 Vector products
+
+These kernels decode 16 individuals at a time from four packed bytes with a byte shuffle and per-lane shifts. They then select among the four broadcast values $V_{1:4,k}$ with two masked blends, without a gather instruction.
 
 For $\mathbf{y} = \mathbf{Z}\mathbf{w}$ with $\mathbf{w} \in \mathbb{R}^m$, individuals are split into blocks, one task each. Each task keeps its block of $\mathbf{y}$ in L1 cache and sweeps every variant $k$, adding $w_k \mathbf{Z}_{\text{block},k}$. For $\mathbf{z} = \mathbf{Z}^\top\mathbf{u}$ with $\mathbf{u} \in \mathbb{R}^n$, variants are split across tasks. Each variant's dot product is formed with SIMD lanes and a tree reduction. Neither split ever has two tasks writing the same output entry, so no atomics or reduction step are needed.
 
 ### 5.2 Register-tiled block products
 
-$\mathbf{Z}\mathbf{W}$ and $\mathbf{Z}^\top\mathbf{U}$ follow the structure of a BLAS micro-kernel. A tile of the output with $M_R$ rows and $2W_v$ columns is held in $2M_R$ vector registers. The matching rows of the right-hand block are copied ("packed") into a contiguous buffer, so they can be loaded with unit stride. For $\mathbf{Z}\mathbf{W}$, each decoded genotype $Z_{ik}$ is broadcast and multiplied into $2W_v$ columns of $\mathbf{W}_{k,:}$, so one decode serves $2W_v$ FMAs. The kernel sweeps a block of variants before writing the tile back.
+$\mathbf{Z}\mathbf{W}$ and $\mathbf{Z}^\top\mathbf{U}$ follow the structure of a BLAS micro-kernel. A tile of the output with $M_R$ rows and $2W_v$ columns is held in $2M_R$ vector registers. The matching rows of the right-hand block are copied ("packed") into a contiguous buffer, so they can be loaded with unit stride. Codes are taken out of the packed bytes with shifts, and each one selects its value from $\mathbf{V}$ by indexing. On x86-64, a $\mathbf{Z}\mathbf{W}$ tile reads the packed bytes of a variant once for all its rows. For $\mathbf{Z}\mathbf{W}$, each decoded genotype $Z_{ik}$ is broadcast and multiplied into $2W_v$ columns of $\mathbf{W}_{k,:}$, so one decode serves $2W_v$ FMAs. The kernel sweeps a block of variants before writing the tile back.
 
-$M_R$ is the largest value whose accumulators, operands, and broadcast fit in the register file without spilling: 6 with 16 AVX2 registers and 8 with 32 AVX-512 registers. Block sizes over individuals and variants are set from byte budgets, so the packed panel fits a 256 KB L2 slice and the output and genotype cache lines fit L1. Inspection of the generated assembly on a Xeon 6736P confirms that the inner loop issues 16 FMAs on 512-bit registers with no spills. The assembly and the tile-size sweeps are recorded in `benchmark/results/`.
+$M_R$ is chosen so that accumulators, operands, and broadcasts fit in the register file without spilling. For $\mathbf{Z}\mathbf{W}$ it is 6 individuals with 16 AVX2 registers and 8 with 32 AVX-512 registers. For $\mathbf{Z}^\top\mathbf{U}$, where every variant of the tile keeps a broadcast live, it is 2 variants with AVX2 and 4 with AVX-512. On aarch64 it is 6 for both. Block sizes over individuals and variants are set from byte budgets, so the packed panel fits a 256 KB L2 slice and the output and genotype cache lines fit L1. Inspection of the generated assembly on a Xeon 6736P confirms that the inner loop issues 16 FMAs on 512-bit registers with no spills. The assembly and the tile-size sweeps are recorded in `benchmark/results/`.
 
 ### 5.3 Lookup-table block product
 
@@ -180,11 +182,11 @@ Only results recorded in `benchmark/results/` are reported here. Each file lists
 
 | Host | Shape | Result | Source |
 | --- | --- | --- | --- |
-| Xeon 6736P, AVX-512, 12 threads | $n = 7580$, $m = 54{,}051$ | Faster than SnpArrays v0.3.23 in 16 of 16 operation, precision, and $b$ cells after tuning; results agree to $10^{-14}$ | `x86_avx512_n1183.md` |
+| Xeon 6736P, AVX-512, 12 threads | $n = 7580$, $m = 54{,}051$ | Faster than SnpArrays v0.3.23 in 15 of 16 operation, precision, and $b$ cells after tuning, and level in the other; results agree to $10^{-14}$ | `x86_avx512_n1183.md` |
 | EPYC 7542, AVX2, 32 threads | $n = 1{,}008{,}000$, $m = 109{,}673$, $b = 128$ | Single precision: $\mathbf{Z}\mathbf{W}$ 23.9 s (lookup), $\mathbf{Z}^\top\mathbf{U}$ 28.7 s. Double precision: 62.0 s and 56.2 s | `matmul_znver2_fork_t32_20261004-023735.md` |
 | Sapphire Rapids VM, 4 vCPUs, 1 and 4 threads | three shapes with $nm$ from $10^9$ to $2.5 \times 10^9$; $b \in \{10, 50, 100\}$ | Faster than GENIE's mailman in 36 of 36 cells, by 1.5 to 23.6 times (Section 8.1) | `genie_mailman_sapphirerapids.md` |
 
-### 8.1 Comparison with GENIE's mailman products
+### [8.1 Comparison with GENIE's mailman products](@id genie-comparison)
 
 GENIE's `MatMult` class and `mailman.h` were linked unmodified from commit `19a97d4`. The harness is in `benchmark/genie_mailman/` and the full results are in `genie_mailman_sapphirerapids.md`. Both libraries multiplied the same simulated, fully observed, centered and scaled genotypes by the same Gaussian blocks. SnpLinAlg ran in single precision. GENIE ran with its default build: single-precision inputs and outputs, double-precision mailman workspaces, and no SSE. The host was a 4-vCPU Sapphire Rapids cloud VM, so these results say nothing about scaling beyond 4 threads.
 

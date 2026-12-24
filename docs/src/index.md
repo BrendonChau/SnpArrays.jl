@@ -18,11 +18,14 @@ This package requires Julia v1.10 or later, which can be obtained from
 <https://julialang.org/downloads/> or by building Julia from the sources in the
 <https://github.com/JuliaLang/julia> repository.
 
-The package can be installed by running the following code:
+These pages describe the version at <https://github.com/BrendonChau/SnpArrays.jl>, which can be installed by running the following code:
 ```julia
 using Pkg
-pkg"add SnpArrays"
+pkg"add https://github.com/BrendonChau/SnpArrays.jl"
 ```
+`pkg"add SnpArrays"` installs the registered version from [OpenMendel](https://github.com/OpenMendel/SnpArrays.jl), which does not have all the features described here, such as streaming.
+
+
 For running the examples below, the following are also necessary. 
 ```julia
 pkg"add BenchmarkTools DelimitedFiles Glob"
@@ -758,7 +761,7 @@ convert(Vector{Float64}, @view(mouse[:, end]), center=true, scale=true, impute=t
 
 `copyto!` is the in-place version of `convert`. It takes the same keyword arguments (`model`, `center`, `scale`, `impute`) as `convert`.
 
-Copy a column to a Float64 vector using defaults (`model=:additive`, `center=false`, `scale=false`, `impute=false`).
+Copy a column to a Float64 vector using defaults (`model=ADDITIVE_MODEL`, `center=false`, `scale=false`, `impute=false`).
 
 
 ```julia
@@ -1416,7 +1419,7 @@ view(counts(mouse, dims=1), 2:2, :)
 
 ### Homogenous population
 
-For homogenous population, `grm` function computes the empirical kinship matrix using either the classical genetic relationship matrix, `grm(A, model=:GRM)`, or the method of moment method, `grm(A, model=:MoM)`, or the robust method, `grm(A, model=:Robust)`. See the section _Kinship Comparison_ of the [manuscript](http://hua-zhou.github.io/media/pdf/Zhou19OpenMendel.pdf) for the formulae and references for these methods. 
+For homogenous population, `grm` function computes the empirical kinship matrix using either the classical genetic relationship matrix, `grm(A, method=:GRM)`, or the method of moment method, `grm(A, method=:MoM)`, or the robust method, `grm(A, method=:Robust)`. See the section _Kinship Comparison_ of the [manuscript](http://hua-zhou.github.io/media/pdf/Zhou19OpenMendel.pdf) for the formulae and references for these methods.
 
 Classical genetic relation matrix
 
@@ -1971,13 +1974,12 @@ In some applications we want to perform linear algebra using SnpArray directly w
 2. Operations on transformed `BitMatrix`es: `SnpBitMatrix`
 3. Direct operations on a plink-formatted data on an Nvidia GPU: `CuSnpArray`.
 
-`SnpLinAlg` uses [SIMD.jl](https://github.com/eschnett/SIMD.jl) internally. `CuSnpArray` uses [CUDA.jl](https://juliagpu.gitlab.io/CUDA.jl/) internally.
+`SnpLinAlg` uses [SIMD.jl](https://github.com/eschnett/SIMD.jl) internally. `CuSnpArray` uses [CUDA.jl](https://cuda.juliagpu.org/stable/) internally. See [SnpLinAlg](snplinalg.md) for its options, and for products with files too large for memory.
 
 !!! warning "deprecated SnpBitMatrix"
-    `SnpBitMatrix` is now deprecated in favor of `SnpLinAlg`. 
-    `SnpBitMatrix` will be removed on next minor release.
-    
-The implementation assumes that the matrix corresponding to SnpArray is the matrix of the A2 allele counts. `SnpLinAlg` and `CuSnpArray` impute any missing genotype with its column mean by default. With `SnpLinAlg(..., impute=false)`, missing genotypes remain `NaN` and propagate through products, including when multiplied by zero. `SnpBitMatrix` can only impute missing values with zero.
+    `SnpBitMatrix` is deprecated in favor of `SnpLinAlg`.
+
+The implementation assumes that the matrix corresponding to SnpArray is the matrix of the A2 allele counts. `SnpLinAlg` imputes any missing genotype with its column mean by default. `CuSnpArray` treats it as zero, except that with `impute=true` its transposed products use the column mean. With `SnpLinAlg(..., impute=false)`, missing genotypes remain `NaN` and propagate through products, including when multiplied by zero. `SnpBitMatrix` can only impute missing values with zero.
 
 ### Constructor
 
@@ -2129,12 +2131,9 @@ norm(EURsla' * v1 - A' * v1)
 
 ### Linear Algebra Performance
 
-See Linear Algebra Benchmarks on the left for performance comparison among BLAS, SnpLinAlg, and CuSnpArray (for GPU). In general,
-+ SnpLinAlg-vector multiplications are at least 2x faster than the corresponding Matrix{Float64}-vector multiplication using BLAS
-+ CuSnpArray-vector multiplications on the GPU is 50x faster than BLAS, and
-+ SnpLinAlg-matrix multiplication is competitive with BLAS if the right hand matrix is "tall and thin".
+See [Linear Algebra Benchmarks](@ref) for recorded timings.
 
-Note that SnpLinAlg does not allocate additional memory, and can impute missing values with column means. 
+SnpLinAlg works on the packed genotypes, so it needs only a small workspace besides them, and it can impute missing values with column means.
 
 ### `copyto!`, `convert`, and `subarrays`
 
@@ -2226,10 +2225,6 @@ out2_d = adapt(CuVector{Float64}, out2)
 const EURcu = CuSnpArray{Float64}(EUR; model=ADDITIVE_MODEL, center=true, scale=true);
 ```
 
-    ┌ Warning: The NVIDIA driver on this system only supports up to CUDA 10.2.0.
-    │ For performance reasons, it is recommended to upgrade to a driver that supports CUDA 11.2 or higher.
-    └ @ CUDA /home/xyz/.julia/packages/CUDA/CtvPY/src/initialization.jl:42
-
 
 
 ```julia
@@ -2241,9 +2236,7 @@ const EURcu = CuSnpArray{Float64}(EUR; model=ADDITIVE_MODEL, center=true, scale=
 @btime mul!($out2_d, transpose($EURcu), $v1_d);
 ```
 
-The operations are parallelized along the output dimension, hence the GPU was not fully utilized in the first case. With 100-time larger data, 30 to 50-fold speedup were observed for both cases with Nvidia Titan V. See linear algebra page for more information.
-
-Let's check correctness of the result.
+The operations are parallelized along the output dimension, hence the GPU was not fully utilized in the first case.
 
 ## SnpData
 

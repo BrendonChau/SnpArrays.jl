@@ -41,6 +41,7 @@ monomorphic column has ``\sigma_j = 0`` and is left unscaled.
 | `mul!(Y, transpose(A), X, cols)` | ``Y = A_{:,\mathrm{cols}}^\top X`` for `cols::UnitRange{Int}` |
 | `mul!(Y, A, X, α, β)` | ``Y = \alpha A X + \beta Y``, and likewise for the transpose |
 | `sum(abs2, A; dims = 1)` | column sums of squares, from genotype counts |
+| `sum(abs2, A; dims = 2)` | row sums of squares, as one matrix-vector product |
 
 `adjoint(A)` behaves as `transpose(A)`. Products are multithreaded through
 `Threads.@spawn`; start Julia with `-t N` to use ``N`` threads.
@@ -60,8 +61,8 @@ product, including when the matching rhs entry is zero.
 
 ### Thread safety
 
-Each `SnpLinAlg` owns a packing workspace that matrix products reuse, so a
-repeated product of the same shape allocates nothing after the first.
+Each `SnpLinAlg` owns a workspace that matrix products reuse, so repeated
+products of the same shape do not allocate it again.
 Concurrent matrix products on one `SnpLinAlg` are serialized by a lock.
 
 ## Streaming from disk
@@ -110,7 +111,9 @@ on explicit `Vec{W, T}` registers. A generic scalar fallback in
   in registers while one dimension is swept, as in a BLAS micro-kernel. Here
   ``W`` is the number of `T` lanes per register and ``M_R`` the number of
   accumulator rows, chosen per host so the tile fits the register file
-  without spills.
+  without spills. For `A*X`, ``M_R`` is 8 samples with 64-byte registers and
+  6 otherwise; for `Aᵀ*X` it is 4 SNPs with 64-byte registers, 2 on other
+  x86_64 hosts, and 6 on aarch64.
 - **Lookup-table `A*X`**. For each block of four SNPs, every one of the
   ``4^4 = 256`` code combinations is paired with a precomputed row
   ``\sum_{l=1}^4 \mathrm{values}[c_l + 1, j_l] \, X_{j_l, :}``. A sample's
@@ -126,8 +129,9 @@ on explicit `Vec{W, T}` registers. A generic scalar fallback in
 At load time the package detects the register width (64 bytes when the CPU
 reports AVX-512 F, VL, BW, DQ and CD, otherwise 32) and sets the tile shape and
 lookup thresholds from it. Block sizes come from byte budgets sized for a
-32 to 48 KB L1 data cache and a 256 KB L2 slice. The constants and the
-measurements behind each are documented in `src/linalg/tuning.jl`.
+32 to 48 KB L1 data cache and a 256 KB L2 slice. The constants are in
+`src/linalg/tuning.jl`, and the measurements behind them in
+`benchmark/results/`.
 
 ### Differences from upstream
 
@@ -140,20 +144,10 @@ Relative to OpenMendel/SnpArrays.jl, which implemented these products in
 - Matrix products use register tiling with packed panels, and `A*X` gains the
   lookup-table kernel.
 - `Float32` operators accept `Float64` inputs and outputs.
-- `sum(abs2, A; dims = 1)`, `SnpLinAlg` from a column view, the `cols` form of
-  the transposed product, and the streaming types are new.
+- `sum(abs2, A)` along either dimension, `SnpLinAlg` from a column view, the
+  `cols` form of the transposed product, and the streaming types are new.
 - The GPU path (`CuSnpArray`) is unchanged.
 
 ## Benchmarks
 
-Scripts are in `benchmark/` and recorded results in `benchmark/results/`.
-Two reference points from those files:
-
-- On a Xeon 6736P (AVX-512, 12 threads, ``m = 7580``, ``n = 54051``), this
-  implementation was faster than registered SnpArrays v0.3.23 in all 16
-  operation, type, and ``k`` cells after tuning, with results matching to
-  ``10^{-14}`` (`x86_avx512_n1183.md`).
-- On an EPYC 7542 (AVX2, 32 threads) for chromosome 21 of a synthetic cohort
-  (``m = 1{,}008{,}000``, ``n = 109{,}673``, ``k = 128``), `Float32` `A*X` ran
-  at 592 GFMA/s and `Aᵀ*X` at 493 GFMA/s; `Float64` ran at 228 and 252 GFMA/s
-  (`matmul_znver2_fork_t32_20261004-023735.md`).
+See [Linear Algebra Benchmarks](@ref).

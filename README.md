@@ -17,11 +17,13 @@ This package requires Julia v1.10 or later, which can be obtained from
 https://julialang.org/downloads/ or by building Julia from the sources in the
 https://github.com/JuliaLang/julia repository.
 
-This package is registered in the default Julia package registry, and can be installed through standard package installation procedure.
+This version can be installed from its repository:
 ```julia
 using Pkg
-pkg"add SnpArrays"
+pkg"add https://github.com/BrendonChau/SnpArrays.jl"
 ```
+`pkg"add SnpArrays"` installs the registered version from [OpenMendel](https://github.com/OpenMendel/SnpArrays.jl).
+
 Use the backspace key to return to the Julia REPL.
 
 ## Citation
