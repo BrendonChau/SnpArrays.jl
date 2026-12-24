@@ -190,6 +190,14 @@ function _lookup_slice_shape(::Type{T}, k::Int) where T
 end
 
 """
+    SHARE_ROW_BYTES
+
+Whether an `A*X` register tile reads the packed bytes of a SNP once for all
+its samples, rather than once per sample.
+"""
+const SHARE_ROW_BYTES = Sys.ARCH !== :aarch64
+
+"""
     _register_tile_shape(::Type{T}) -> (MR, NR)
 
 Return the register-tile shape `(MR, NR)` for element type `T`: `MR`

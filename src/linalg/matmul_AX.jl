@@ -1,4 +1,25 @@
 """
+    _load_row_codes(packed, row, column, ::Val{MR}) -> UInt32
+
+Return the 2-bit codes of samples `row:row + MR - 1` at SNP `column`, from
+the low bits up. The samples must lie in at most two bytes.
+"""
+@inline function _load_row_codes(
+    packed::Matrix{UInt8},
+    row::Int,
+    column::Int,
+    ::Val{MR},
+) where MR
+    byte_index = ((row - 1) >>> 2) + 1
+    position = (row - 1) & 3
+    codes = UInt32(@inbounds packed[byte_index, column])
+    if position + MR > 4
+        codes |= UInt32(@inbounds packed[byte_index + 1, column]) << 8
+    end
+    return codes >>> (2position)
+end
+
+"""
     _multiply_add_rows(accumulators, packed, values, rhs_vectors, row,
         column)
 
@@ -13,10 +34,13 @@ Fuse the genotypes of samples `row:row + MR - 1` at SNP `column` into the
     row::Int,
     column::Int,
 ) where {T <: SIMD_FLOAT, MR, U, W}
+    codes = SHARE_ROW_BYTES ? _load_row_codes(packed, row, column, Val(MR)) :
+                              UInt32(0)
     return ntuple(Val(MR)) do i
-        genotype = Vec{W, T}(@inbounds values[
-            _unsafe_getindex(packed, row + i - 1, column) + 1, column,
-        ])
+        code = SHARE_ROW_BYTES ?
+               Int((codes >>> (2(i - 1))) & 0x03) :
+               Int(_unsafe_getindex(packed, row + i - 1, column))
+        genotype = Vec{W, T}(@inbounds values[code + 1, column])
         _multiply_add_blocks(accumulators[i], genotype, rhs_vectors)
     end
 end
