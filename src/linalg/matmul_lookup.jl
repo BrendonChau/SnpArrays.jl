@@ -1,15 +1,15 @@
 """
-    _lookup_gather4(x::UInt32, s::Int) -> UInt8
+    _transpose_codes(x::UInt32) -> UInt32
 
-Return the byte holding the four 2-bit codes of sample `s` (0 to 3) from
-`x`, whose bytes are the packed bytes of four consecutive SNP columns for
-the same four samples.
+Transpose the 4 x 4 matrix of 2-bit codes in `x`, from one byte per SNP to
+one byte per sample.
 """
-@inline function _lookup_gather4(x::UInt32, s::Int)
-    y = (x >>> (2s)) & 0x03030303
-    y = (y | (y >>> 6)) & 0x000f000f
-    y = (y | (y >>> 12)) & 0x000000ff
-    return y % UInt8
+@inline function _transpose_codes(x::UInt32)
+    # Swap across the diagonal of each 2 x 2 block, then swap the blocks.
+    swap = (x ⊻ (x >>> 6)) & 0x00cc00cc
+    x = x ⊻ swap ⊻ (swap << 6)
+    swap = (x ⊻ (x >>> 12)) & 0x0000f0f0
+    return x ⊻ swap ⊻ (swap << 12)
 end
 
 """
@@ -42,11 +42,12 @@ function _lookup_transpose!(
             j0 + 1 <= n && (x |= UInt32(packed[q, j0 + 1]) << 8)
             j0 + 2 <= n && (x |= UInt32(packed[q, j0 + 2]) << 16)
             j0 + 3 <= n && (x |= UInt32(packed[q, j0 + 3]) << 24)
+            x = _transpose_codes(x)
             position = base + 4(q - byte_first)
-            blk[position + 1] = _lookup_gather4(x, 0)
-            blk[position + 2] = _lookup_gather4(x, 1)
-            blk[position + 3] = _lookup_gather4(x, 2)
-            blk[position + 4] = _lookup_gather4(x, 3)
+            blk[position + 1] = x % UInt8
+            blk[position + 2] = (x >>> 8) % UInt8
+            blk[position + 3] = (x >>> 16) % UInt8
+            blk[position + 4] = (x >>> 24) % UInt8
         end
     end
     return blk
@@ -170,6 +171,81 @@ after `offset`.
 end
 
 """
+    _lookup_load_rows(x, offset, ::Val{ROWS}, ::Val{NV}, ::Val{W})
+
+Load `ROWS` consecutive rows of `NV` `W`-vectors of `x` starting after
+`offset`.
+"""
+@inline function _lookup_load_rows(
+    x::Vector{T},
+    offset::Int,
+    ::Val{ROWS},
+    count::Val{NV},
+    width::Val{W},
+) where {T <: SIMD_FLOAT, ROWS, NV, W}
+    return ntuple(
+        i -> _load_vectors(x, offset + (i - 1) * NV * W, count, width),
+        Val(ROWS),
+    )
+end
+
+"""
+    _lookup_add_rows(accumulators, tables, table_offset, blk, position)
+
+Return each row `i` of `accumulators` plus the row of the table after
+`table_offset` that code `blk[position + i]` selects.
+"""
+@inline function _lookup_add_rows(
+    accumulators::NTuple{ROWS, NTuple{NV, Vec{W, T}}},
+    tables::Vector{T},
+    table_offset::Int,
+    blk::Vector{UInt8},
+    position::Int,
+) where {T <: SIMD_FLOAT, ROWS, NV, W}
+    return ntuple(
+        i -> _lookup_add(
+            accumulators[i], tables,
+            table_offset + Int(@inbounds(blk[position + i])) * NV * W,
+        ),
+        Val(ROWS),
+    )
+end
+
+"""
+    _lookup_gather_rows!(workspace, tile_row, blk, sample, blocks,
+        slice_offset, row_span, ::Val{ROWS}, ::Val{W}, ::Val{NV})
+
+Add the table rows of `blocks` that `blk` selects for `ROWS` samples from
+`sample` on to the rows of the tile starting after `tile_row`.
+"""
+@inline function _lookup_gather_rows!(
+    workspace::Vector{T},
+    tile_row::Int,
+    blk::Vector{UInt8},
+    sample::Int,
+    blocks::UnitRange{Int},
+    slice_offset::Int,
+    row_span::Int,
+    rows::Val{ROWS},
+    width::Val{W},
+    count::Val{NV},
+) where {T <: SIMD_FLOAT, ROWS, W, NV}
+    slice = NV * W
+    accumulators = _lookup_load_rows(workspace, tile_row, rows, count, width)
+    for b in blocks
+        accumulators = _lookup_add_rows(
+            accumulators, workspace, slice_offset + (b - 1) * 256 * slice,
+            blk, (b - 1) * row_span + sample - 1,
+        )
+    end
+    for i in 1:ROWS
+        _lookup_store!(workspace, tile_row + (i - 1) * slice,
+                       accumulators[i])
+    end
+    return workspace
+end
+
+"""
     _lookup_gather_tile!(workspace, tile_offset, blk, tile_rows, nblk,
         slice_offset, layout, ::Val{W}, ::Val{NV})
 
@@ -195,12 +271,23 @@ function _lookup_gather_tile!(
     tile_first = first(tile_rows)
     nrows = length(tile_rows)
     slice = NV * W
+    # Every vector of a sample is a chain of dependent additions, so samples
+    # with 1 or 2 are summed together to keep the adders busy.
+    rows_together = NV == 1 ? 4 : NV == 2 ? 2 : 1
+    grouped_rows = NV <= 2 ? nrows - nrows % rows_together : 0
     @inbounds for i in 1:(nrows * slice)
         tile[tile_offset + i] = zero(T)
     end
     @inbounds for g0 in 1:group:nblk
         g1 = min(g0 + group - 1, nblk)
-        for i in 1:nrows
+        for i in 1:rows_together:grouped_rows
+            _lookup_gather_rows!(
+                workspace, tile_offset + (i - 1) * slice, blk,
+                tile_first + i - 1, g0:g1, slice_offset, row_span,
+                Val(rows_together), width, count,
+            )
+        end
+        for i in (grouped_rows + 1):nrows
             tile_row = tile_offset + (i - 1) * slice
             accumulators = _load_vectors(tile, tile_row, count, width)
             sample = tile_first + i - 1

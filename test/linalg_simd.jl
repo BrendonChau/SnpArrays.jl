@@ -623,14 +623,15 @@ end
     end
 
     # 1. 4x4 two-bit transpose: sample s of x = r0 | r1<<8 | r2<<16 | r3<<24
-    #    gets code (r_l >> 2s) & 3 in bits 2l:2l+1.
+    #    gets code (r_l >> 2s) & 3 in bits 2l:2l+1 of byte s.
     for x in (0x00000000, 0xffffffff, 0x1b6ce4b1, 0x93c0a55f), s in 0:3
         expected = UInt8(0)
         for l in 0:3
             byte = (x >>> (8l)) & 0xff
             expected |= UInt8((byte >>> (2s)) & 3) << (2l)
         end
-        @test SnpArrays._lookup_gather4(x, s) == expected
+        transposed = SnpArrays._transpose_codes(x)
+        @test (transposed >>> (8s)) % UInt8 == expected
     end
 
     # Slice shape: fewest equal slices of at most LOOKUP_SLICE_MAX columns,
